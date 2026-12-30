@@ -22,6 +22,42 @@ Not an emulator. Porting, building and running all happen on the device — no c
 
 </div>
 
+## S24 개발 인수인계
+
+2026-12-30 기준 · 작업 브랜치 `wooseongshin/nx2arm:s24-optimized` · [마지막 기능 커밋 809eb6f](https://github.com/wooseongshin/nx2arm/commit/809eb6f81cf767b8e03c85a616c425f9e2813d63)
+
+**다음 목표는 슈퍼 마리오 오디세이 1.4.1에서 두 웹 패드와 모션을 검증하는 것이다.** 기존 프로필 조사까지 끝냈다. 오디세이용 추가 구현과 실기기 검증은 아직 시작하지 않았다. 아래의 일반 프로젝트 소개와 기기별 실험 결과를 구분한다.
+
+| 기기 | 역할 |
+| --- | --- |
+| Galaxy S24 기본형 (SM-S921N, Exynos 2400 / Xclipse 940 기준) | 게임 실행, USB-C/HDMI TV 출력, LAN 서버. 시스템 Vulkan부터 테스트 |
+| Galaxy S26 · Chrome | 1P, 첫 번째 QR, 마리오 |
+| iPhone 12 · Safari | 2P, 두 번째 QR, 캐피 |
+
+### 구현된 범위
+
+- [설정과 테스트 절차](docs/S24_OPTIMIZED.md) 및 [입력 구조](docs/ARCHITECTURE.md) 참고. 외부 화면에서 **LAN 1P + 2P**를 열면 슬롯별 포트와 임시 URL이 생성된다. 접속 순서와 무관하게 QR로 자리가 결정된다. S24 터치도 1P에 합쳐지므로 검증 중에는 호스트 화면을 건드리지 않는다.
+- HTTP에서는 버튼과 스틱만 지원한다. 실제 모션은 S24 IP가 SAN에 포함되고 두 브라우저가 신뢰하는 서버 인증서와 개인 키를 담은 `.p12`가 필요하다. S24에서 **Use HTTPS**로 선택한다. 자동 발급은 미구현이다. 각 폰에서 **Connect → Motion → 센서 허용 → 화면을 위로 두고 수평 보정**한다. **Reset**으로 재보정한다. 비밀 키, 인증서 비밀번호, 게임 데이터는 저장소에 올리지 않는다.
+- 입력 경로는 [웹 패드](android/app/src/main/assets/remote_pad.html) → [RemotePadServer.java](android/app/src/main/java/com/nx/android/game/RemotePadServer.java) → 같은 폴더의 GameActivity.kt 및 Native.kt → [JNI](nxnative/dm/android/jni_android.c) → [Android 입력](nxnative/dm/android/front_android.c) → [HID](nxnative/dm/host/hle_hid.c) 순서다. 런타임 기능 비트 32가 필요하다. 10바이트 패드 상태와 13바이트 센서 패킷을 구분한다. 센서 중단 200 ms 후 정지 상태를 반환하고 패드 상태가 750 ms 동안 없으면 슬롯을 해제한다.
+
+### 다음 작업 순서
+
+1. 전체 저장소에서 `AGENTS.md`를 읽고 브랜치와 변경 내역을 확인한다. [오디세이 Android 프로필](nxnative/dm/games/0100000000010000/android.tsv)과 [빌드 정보](nxnative/dm/games/0100000000010000/game.tsv)를 확인한다. 타이틀 ID는 `0100000000010000`, 버전은 `v393216` (1.4.1)이다. 기존 구동 기록은 다른 기기의 결과다. 현재 [패키지 검사](tests/test_s24_coop_profiles.py)는 네 게임만 검사하므로 오디세이 버전과 셰이더 목록도 검사 대상으로 추가한다.
+2. **핵심 차이** — 기존 프로필에서 모자 던지기가 확인된 경로는 `DM_BTN_SHAKE` 합성 흔들기다. 현재 LAN은 플레이어별 가속도와 자이로 값을 전달하며 로컬 1P 흔들기를 그대로 쓰지 않는다. 먼저 원시 모션을 시험한다. 후속 후보는 슬롯별 선택형 흔들기 보정과 HTTP에서도 쓸 수 있는 수동 **Shake** 버튼이다. 둘 다 아직 없다. 공통 코어에 게임 ID 분기를 넣지 않는다. 보정 시 반대편 플레이어가 움직이지 않는지, 해제 후 입력이 남지 않는지 테스트한다.
+3. 전체 체크아웃에서 아래 테스트를 재실행한다. [Android APK 워크플로](.github/workflows/android-apk.yml)를 해당 브랜치로 수동 실행해 APK와 rolling 프로필을 확인한다. 브랜치 푸시만으로 APK가 만들어지지 않는다. 앱에서 새 edge 코어를 선택하고 사용자가 보유한 게임의 런타임도 다시 빌드한다.
+4. S24에서 도킹 모드로 시작해 캐피 합류 후 1P 모자 던지기를 확인한다. 게임의 + 메뉴에서 2인 모드를 선택하고 두 패드의 L/R, 독립 이동, 동시 입력, 한쪽 재접속, HDMI 재연결, 저장 후 재시작을 확인한다. 축 부호와 지연, 30분 플레이 중 프레임 시간과 발열을 기록한다.
+
+### 마지막 검증 결과
+
+```sh
+python -m unittest discover -s tests -p 'test_s24*.py' -v
+python -m unittest discover -s tests -v
+```
+
+- S24 관련 호스트 테스트 11개 통과. JVM의 TLS 소켓 2개 동시 연결, Node 모의 센서 입력, C의 플레이어별 자세 계산과 슬롯 해제를 확인했다.
+- 부분 작업 폴더에서 전체 테스트 20개 중 16개 통과, 3개 오류, 1개 건너뜀. `mkapk.py`, `porter.cli`, `porter.paths` 누락과 JDK 도구 감지 문제를 전체 체크아웃에서 다시 확인한다.
+- 최신 APK 빌드 성공, 실제 브라우저 권한, S24 성능, 오디세이 2인 모션은 미확인이다. 닌텐도 스위치 스포츠는 확인한 포팅 목록에 없었다.
+
 Port your own Switch games to Android, natively: the game's own arm64 code runs on the device, with the Switch's system services stood in for by a host and NVN graphics replayed on Vulkan. Pick the game's file, click **Port**, and get the game's data pack, which the nx2Arm app on the phone runs. Bring your own game files and keys; this repository holds no game content and no keys.
 
 This repository is nx2Arm, built on nx2android — the PC tool that ports a Switch game and packages the APK. nx2Arm moves that to the phone: give it the game's files and it compiles and runs them on the device itself, with no computer in the loop.
