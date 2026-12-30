@@ -24,7 +24,7 @@ Not an emulator. Porting, building and running all happen on the device — no c
 
 ## S24 개발 인수인계
 
-2026-12-30 기준 · 작업 브랜치 `wooseongshin/nx2arm:s24-optimized` · [마지막 기능 커밋 809eb6f](https://github.com/wooseongshin/nx2arm/commit/809eb6f81cf767b8e03c85a616c425f9e2813d63)
+2026-12-30 기준 · 작업 브랜치 `wooseongshin/nx2arm:s24-optimized` · [마지막 기능 커밋 809eb6f](https://github.com/wooseongshin/nx2arm/commit/809eb6f81cf767b8e03c85a616c425f9e2813d63) · 테스트/CI 반영 커밋 `471b0d6c`
 
 **다음 목표는 슈퍼 마리오 오디세이 1.4.1에서 두 웹 패드와 모션을 검증하는 것이다.** 기존 프로필 조사까지 끝냈다. 오디세이용 추가 구현과 실기기 검증은 아직 시작하지 않았다. 아래의 일반 프로젝트 소개와 기기별 실험 결과를 구분한다.
 
@@ -42,9 +42,9 @@ Not an emulator. Porting, building and running all happen on the device — no c
 
 ### 다음 작업 순서
 
-1. 전체 저장소에서 `AGENTS.md`를 읽고 브랜치와 변경 내역을 확인한다. [오디세이 Android 프로필](nxnative/dm/games/0100000000010000/android.tsv)과 [빌드 정보](nxnative/dm/games/0100000000010000/game.tsv)를 확인한다. 타이틀 ID는 `0100000000010000`, 버전은 `v393216` (1.4.1)이다. 기존 구동 기록은 다른 기기의 결과다. 현재 [패키지 검사](tests/test_s24_coop_profiles.py)는 네 게임만 검사하므로 오디세이 버전과 셰이더 목록도 검사 대상으로 추가한다.
+1. 전체 저장소에서 `AGENTS.md`를 읽고 브랜치와 변경 내역을 확인했다. [오디세이 Android 프로필](nxnative/dm/games/0100000000010000/android.tsv) (`DM_VK_PASS_SPLIT=256`, `DM_VK_PASS_SPLIT_DEPTH=1`)과 [빌드 정보](nxnative/dm/games/0100000000010000/game.tsv) (`0100000000010000`, `v393216` / 1.4.1, `core_preempt on`)를 확인했고, [패키지 검사](tests/test_s24_coop_profiles.py)에 오디세이 버전·`core_preempt`·셰이더 목록 검증을 추가했다(`693c5efc`). (기존 구동 기록은 Y700/Adreno 결과이며, [pso_manifest.tsv](nxnative/dm/games/0100000000010000/pso_manifest.tsv)는 주석만 있는 262 B 파일이다.)
 2. **핵심 차이** — 기존 프로필에서 모자 던지기가 확인된 경로는 `DM_BTN_SHAKE` 합성 흔들기다. 현재 LAN은 플레이어별 가속도와 자이로 값을 전달하며 로컬 1P 흔들기를 그대로 쓰지 않는다. 먼저 원시 모션을 시험한다. 후속 후보는 슬롯별 선택형 흔들기 보정과 HTTP에서도 쓸 수 있는 수동 **Shake** 버튼이다. 둘 다 아직 없다. 공통 코어에 게임 ID 분기를 넣지 않는다. 보정 시 반대편 플레이어가 움직이지 않는지, 해제 후 입력이 남지 않는지 테스트한다.
-3. 전체 체크아웃에서 아래 테스트를 재실행한다. [Android APK 워크플로](.github/workflows/android-apk.yml)를 해당 브랜치로 수동 실행해 APK와 rolling 프로필을 확인한다. 브랜치 푸시만으로 APK가 만들어지지 않는다. 앱에서 새 edge 코어를 선택하고 사용자가 보유한 게임의 런타임도 다시 빌드한다.
+3. 전체 테스트 및 [Android APK 워크플로](.github/workflows/android-apk.yml)에서 `809eb6f8` 이후 깨진 CI 회귀 3건(`test_overlay_visibility`의 `dm_lan_motion` 미정의, `test_six_axis_fusion`의 `six_sample` 플레이어 인덱스, Windows `cp1252` UTF-8 인코딩)을 수정(`9391a466`)하고 `tests.test_s24_dual`을 APK 워크플로에 포함(`471b0d6c`)해 수동 실행했다. APK 워크플로에서 `the tests` 단계는 통과했으나 `the app` 단계의 arm64 NDK 툴체인 다운로드 중 일시 네트워크 오류(`ConnectionResetError: 104`)로 중단됐다. 워크플로를 재실행해 APK와 rolling 프로필 아티팩트를 확보한 뒤, 앱에서 새 edge 코어를 선택하고 게임 런타임을 재빌드한다.
 4. S24에서 도킹 모드로 시작해 캐피 합류 후 1P 모자 던지기를 확인한다. 게임의 + 메뉴에서 2인 모드를 선택하고 두 패드의 L/R, 독립 이동, 동시 입력, 한쪽 재접속, HDMI 재연결, 저장 후 재시작을 확인한다. 축 부호와 지연, 30분 플레이 중 프레임 시간과 발열을 기록한다.
 
 ### 마지막 검증 결과
@@ -54,9 +54,10 @@ python -m unittest discover -s tests -p 'test_s24*.py' -v
 python -m unittest discover -s tests -v
 ```
 
-- S24 관련 호스트 테스트 11개 통과. JVM의 TLS 소켓 2개 동시 연결, Node 모의 센서 입력, C의 플레이어별 자세 계산과 슬롯 해제를 확인했다.
-- 부분 작업 폴더에서 전체 테스트 20개 중 16개 통과, 3개 오류, 1개 건너뜀. `mkapk.py`, `porter.cli`, `porter.paths` 누락과 JDK 도구 감지 문제를 전체 체크아웃에서 다시 확인한다.
-- 최신 APK 빌드 성공, 실제 브라우저 권한, S24 성능, 오디세이 2인 모션은 미확인이다. 닌텐도 스위치 스포츠는 확인한 포팅 목록에 없었다.
+- 로컬 S24 호스트 테스트(JDK 17): `test_s24*.py` 11개 중 8개 통과, 3개 건너뜀(호스트 `cc` 부재). 임시 zip으로 5개 대상 게임의 `verify_packages()` 통과를 확인했다.
+- GitHub Actions `Tests` ([런 52704538193](https://github.com/wooseongshin/nx2arm/actions/runs/52704538193), `471b0d6c`): `android host (NDK)` 통과. `9391a466` 수정으로 `test_overlay_visibility`, `test_six_axis_fusion`, `test_s24_remote_pad`(Windows) 모두 통과했다. 기존 상류 실패 2건(`test_gui_setup`의 `gui` 모듈 누락, `test_theme_packs`의 `skyforce/tablet`)만 남았다.
+- GitHub Actions `Android app` ([런 52704573231](https://github.com/wooseongshin/nx2arm/actions/runs/52704573231), `471b0d6c`): `the tests` 단계 통과 후 `build_toolchain.py`가 `android-ndk-27.1.12297006-linux-aarch64-ours.tar.gz`를 내려받는 중 `ConnectionResetError`로 실패했다.
+- 최신 APK 빌드 재실행, 실제 브라우저 권한, S24 성능, 오디세이 2인 모션은 미확인이다. 닌텐도 스위치 스포츠는 확인한 포팅 목록에 없었다.
 
 Port your own Switch games to Android, natively: the game's own arm64 code runs on the device, with the Switch's system services stood in for by a host and NVN graphics replayed on Vulkan. Pick the game's file, click **Port**, and get the game's data pack, which the nx2Arm app on the phone runs. Bring your own game files and keys; this repository holds no game content and no keys.
 
