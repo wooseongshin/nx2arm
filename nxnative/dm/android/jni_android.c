@@ -113,6 +113,50 @@ Java_com_nx_android_game_Native_frontCaps(JNIEnv *E, jclass c) {
     return dm_front_caps();
 }
 
+// The phone draws its own controller while the Vulkan swapchain targets the TV.
+JNIEXPORT jboolean JNICALL
+Java_com_nx_android_game_Native_overlayPacked(JNIEnv *E, jclass c, jint width, jint height, jfloatArray out) {
+    (void)c;
+    float values[6 + 16 * 9];
+    int n = dm_front_overlay_snapshot(width, height, values, (int)(sizeof values / sizeof values[0]));
+    if (!n || !out || (*E)->GetArrayLength(E, out) < n) return JNI_FALSE;
+    (*E)->SetFloatArrayRegion(E, out, 0, n, values);
+    return (*E)->ExceptionCheck(E) ? JNI_FALSE : JNI_TRUE;
+}
+
+// The app owns three fixed 16-entry buffers; copy only the live pointers to the stack.
+JNIEXPORT jboolean JNICALL
+Java_com_nx_android_game_Native_touchPacked(JNIEnv *E, jclass c, jint source, jint device, jint action,
+        jint n, jintArray ids, jfloatArray xs, jfloatArray ys) {
+    (void)c;
+    if (!ids || !xs || !ys || n < 0 || n > 16 || n > (*E)->GetArrayLength(E, ids)
+        || n > (*E)->GetArrayLength(E, xs) || n > (*E)->GetArrayLength(E, ys)) return JNI_FALSE;
+    jint iv[16]; jfloat xv[16], yv[16]; dm_front_pointer p[16];
+    if (n) {
+        (*E)->GetIntArrayRegion(E, ids, 0, n, iv);
+        (*E)->GetFloatArrayRegion(E, xs, 0, n, xv);
+        (*E)->GetFloatArrayRegion(E, ys, 0, n, yv);
+        if ((*E)->ExceptionCheck(E)) return JNI_FALSE;
+        for (jint k = 0; k < n; ++k) p[k] = (dm_front_pointer){iv[k], xv[k], yv[k]};
+    }
+    return dm_front_pointers(source, device, action & AMOTION_EVENT_ACTION_MASK,
+        action >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT, p, n) ? JNI_TRUE : JNI_FALSE;
+}
+JNIEXPORT jboolean JNICALL
+Java_com_nx_android_game_Native_axesPacked(JNIEnv *E, jclass c, jint source, jint device,
+        jfloat lx, jfloat ly, jfloat rx, jfloat ry, jfloat lt, jfloat rt, jfloat hx, jfloat hy,
+        jfloat brake, jfloat gas) {
+    (void)E; (void)c;
+    const float a[8] = {lx, ly, rx, ry, lt == 0 ? brake : lt, rt == 0 ? gas : rt, hx, hy};
+    return dm_front_axes(source, device, a) ? JNI_TRUE : JNI_FALSE;
+}
+JNIEXPORT jboolean JNICALL
+Java_com_nx_android_game_Native_remotePad(JNIEnv *E, jclass c, jboolean connected, jint buttons,
+        jint lx, jint ly, jint rx, jint ry) {
+    (void)E; (void)c;
+    return dm_front_remote_pad(connected, (uint32_t)buttons, lx, ly, rx, ry) ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_nx_android_game_Native_motion(JNIEnv *E, jclass c, jint source, jint device, jint action, jintArray ids, jfloatArray xs, jfloatArray ys, jfloatArray axis) {
     (void)c;
@@ -175,3 +219,4 @@ Java_com_nx_android_game_Native_perfGameMode(JNIEnv *E, jclass c, jint mode) {
     (void)E; (void)c;
     dm_perf_game_mode(mode);
 }
+

@@ -4,6 +4,7 @@
 // - ADPF (APerformanceHint, Android 13): the presenting thread reports how long each frame's work took against the frame period, so the
 //   CPU governor raises clocks before a frame runs late instead of after (the hint is ignored where the API is missing).
 #include <android/native_window.h>
+#include "replay_cpu_mask.h"
 #include "dm_pacing.h"   // the frame-pacing policy
 #include <dlfcn.h>
 #include <pthread.h>
@@ -217,20 +218,21 @@ static void hint_threads_scan(int32_t self) {
 // start of 3 of about 30 runs of Breath of the Wild, and those runs stayed slower; all eight cores were online and allowed to the app when read during a run,
 // so the refusal seems to come while the app is still being moved into its foreground core group (a guess, not seen directly). So a refusal is tried again,
 // every 120 presents for up to 60 tries, and the log says which try held
-// The cores of the highest maximum clock (which 1), every core above the lowest maximum clock (2), or every core (0) for the calling thread: 0, or -1 with
+// The cores of the highest maximum clock (which 1), every core above the lowest maximum clock (2), every core (0), or adaptive fast cores (3) for the calling thread: 0, or -1 with
 // errno from sched_setaffinity, or -2 when the cores' clocks are unknown or all alike. l: the cores, for logs; *hi: the highest maximum clock in MHz
 static int pin_set(int which, char *l, size_t ln, long *hi) {
     long n = sysconf(_SC_NPROCESSORS_CONF); if (n > 32) n = 32;
-    long mhz[32] = {0}, top = 0, lo = 0;
+    long mhz[32] = {0}, top = 0;
     for (long c = 0; c < n; c++) { char p[96]; snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%ld/cpufreq/cpuinfo_max_freq", c); FILE *f = fopen(p, "r");
-        if (f) { if (fscanf(f, "%ld", &mhz[c]) != 1) mhz[c] = 0; fclose(f); } mhz[c] /= 1000; if (mhz[c] > top) top = mhz[c]; if (mhz[c] && (!lo || mhz[c] < lo)) lo = mhz[c]; }
+        if (f) { if (fscanf(f, "%ld", &mhz[c]) != 1) mhz[c] = 0; fclose(f); } mhz[c] /= 1000; if (mhz[c] > top) top = mhz[c]; }
     *hi = top; l[0] = 0;
-    if (which && (!top || top == lo)) return -2;
+    uint32_t mask = replay_cpu_mask(mhz, (int)n, which);
+    if (!mask) return -2;
     cpu_set_t set; CPU_ZERO(&set); size_t o = 0;
-    for (long c = 0; c < n; c++) if (!which || (which == 1 ? mhz[c] == top : mhz[c] > lo)) { CPU_SET(c, &set); if (o < ln) o += (size_t)snprintf(l + o, ln - o, " %ld", c); }
+    for (long c = 0; c < n; c++) if (mask & (UINT32_C(1) << c)) { CPU_SET(c, &set); if (o < ln) o += (size_t)snprintf(l + o, ln - o, " %ld", c); }
     return sched_setaffinity(0, sizeof set, &set) ? -1 : 0;
 }
-// DM_PIN_REPLAY=need: the replay thread starts on every core and goes to the prime cores only while its mean time a frame (dm_perf_frame_cost) is over
+// DM_PIN_REPLAY=need: the replay thread starts on every core and goes to fast cores (all performance cores on single-prime SoCs) only while its mean time a frame (dm_perf_frame_cost) is over
 // PIN_ON_NS, and back to every core once it has stayed under PIN_OFF_NS for 20 s. Pinned for good (prime), a fast device pays for cores it does not need: an
 // AYN Odin 3 (Snapdragon 8 Elite) replayed Breath of the Wild's 4,000-5,000 draws in 4-6 ms a frame on them, and its two prime cores ran at 90 C with the
 // fan at 70% while the GPU idled. A Galaxy S25 Ultra took 9-12 ms for the same draws and needs them. Looked at every 60 presents (the replay thread)
@@ -247,11 +249,11 @@ static void replay_need(void) {
     int64_t r = __atomic_load_n(&g_replay_mean, __ATOMIC_RELAXED), now = perf_now(); char l[160]; long hi;
     if (r <= 0) return;
     if (!pinned && r > PIN_ON_NS) {
-        int e = pin_set(1, l, sizeof l, &hi);
+        int e = pin_set(3, l, sizeof l, &hi);
         if (e == -2) { dead = 1; LOG("[perf] DM_PIN_REPLAY=need: the cores' clocks are unknown or all alike, not pinned"); return; }
         if (e) { static int said; if (!said++) LOG("[perf] DM_PIN_REPLAY=need: sched_setaffinity refused CPUs%s (%s): tried again every 60 presents", l, strerror(errno)); return; }
         if (off_at && now - off_at < 60000000000ll) { hold = hold * 2 > 300000000000ll ? 300000000000ll : hold * 2; lim = lim * 4 / 5 < PIN_OFF_MIN_NS ? PIN_OFF_MIN_NS : lim * 4 / 5; }
-        pinned = 1; changed = now; LOG("[perf] DM_PIN_REPLAY=need: replay %.1f ms a frame, the replay thread on CPUs%s (prime, up to %ld MHz; kept at least %.0f s, back under %.1f ms)", r / 1e6, l, hi, hold / 1e9, lim / 1e6);
+        pinned = 1; changed = now; LOG("[perf] DM_PIN_REPLAY=need: replay %.1f ms a frame, the replay thread on CPUs%s (performance cluster, up to %ld MHz; kept at least %.0f s, back under %.1f ms)", r / 1e6, l, hi, hold / 1e9, lim / 1e6);
     } else if (pinned && r < lim && now - changed > hold) {
         if (pin_set(0, l, sizeof l, &hi)) return;
         pinned = 0; changed = off_at = now; LOG("[perf] DM_PIN_REPLAY=need: replay %.1f ms a frame, the replay thread on every core again", r / 1e6);
@@ -548,4 +550,5 @@ void dm_perf_window(ANativeWindow *w, double fps) {
     int r = set_frame_rate(w, (float)fps, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
     LOG("[perf] window frame rate %.0f fps%s", fps, r ? " refused" : "");
 }
+
 

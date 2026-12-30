@@ -25,6 +25,18 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.graphics.asImageBitmap
+import android.graphics.Bitmap
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.util.Collections
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -200,6 +212,112 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     /** the game UI (surface, assistant) is in the view tree: the native calls and the input paths are live */
     private var gameUiReady = false
+    private var nativeCaps = 0
+    private var localPad: LocalPadView? = null
+    private val touchIds = IntArray(16)
+    private val touchXs = FloatArray(16)
+    private val touchYs = FloatArray(16)
+
+    // Korean SM-S921N is Exynos; other S24 variants are identified by the SoC.
+    private fun exynosS24(): Boolean = Build.MODEL == "SM-S921N" ||
+        (Build.MODEL.startsWith("SM-S921") && Build.VERSION.SDK_INT >= 31 &&
+            (Build.SOC_MODEL.contains("2400", ignoreCase = true) || Build.SOC_MODEL.contains("S5E9945", ignoreCase = true)))
+
+    private var remoteServer: RemotePadServer? = null
+    private var remoteGeneration = 0
+    private var remoteDialogOpen by mutableStateOf(false)
+    private var remoteBusy by mutableStateOf(false)
+    private var remoteUrl by mutableStateOf("")
+    private var remoteError by mutableStateOf("")
+    private var remoteAddresses by mutableStateOf<List<Inet4Address>>(emptyList())
+
+    private fun openRemoteDialog() {
+        if (nativeCaps and Native.FRONT_CAPS_REMOTE_PAD == 0) {
+            toast("Rebuild this game's runtime with the S24 core to enable iPhone 2P")
+            return
+        }
+        remoteDialogOpen = true
+        remoteError = ""
+        if (remoteServer != null) return
+        lifecycleScope.launch {
+            remoteAddresses = withContext(Dispatchers.IO) {
+                runCatching {
+                    Collections.list(NetworkInterface.getNetworkInterfaces()).filter { it.isUp && !it.isLoopback }
+                        .flatMap { Collections.list(it.inetAddresses) }
+                        .filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress && !it.isLoopbackAddress }
+                        .distinctBy { it.hostAddress }
+                }.getOrDefault(emptyList())
+            }
+        }
+    }
+
+    private fun startRemotePad(address: Inet4Address) {
+        if (remoteBusy || remoteServer != null || !hostRunning) return
+        val generation = ++remoteGeneration
+        remoteBusy = true
+        remoteError = ""
+        lifecycleScope.launch {
+            var opened: RemotePadServer? = null
+            try {
+                withContext(Dispatchers.IO) {
+                    val page = assets.open("remote_pad.html").use { it.readBytes() }
+                    opened = RemotePadServer.open(address, page) { live, buttons, lx, ly, rx, ry ->
+                        Native.remotePad(live, buttons, lx, ly, rx, ry)
+                    }
+                }
+                if (generation == remoteGeneration && externalActive) {
+                    remoteServer = opened
+                    remoteUrl = opened?.url().orEmpty()
+                    opened = null
+                }
+            } catch (e: Exception) {
+                if (generation == remoteGeneration) remoteError = "Could not start LAN controller: " + (e.message ?: "network error")
+            } finally {
+                opened?.close()
+                if (generation == remoteGeneration) remoteBusy = false
+            }
+        }
+    }
+
+    private fun stopRemotePad() {
+        ++remoteGeneration
+        remoteBusy = false
+        remoteServer?.close()
+        remoteServer = null
+        remoteUrl = ""
+        remoteDialogOpen = false
+    }
+
+    @Composable
+    private fun RemotePadDialog() {
+        AlertDialog(
+            onDismissRequest = { remoteDialogOpen = false },
+            title = { Text("iPhone · Player 2") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (remoteUrl.isNotEmpty()) {
+                        Text("Scan with the iPhone camera. Use the same private Wi-Fi or hotspot.")
+                        val image = remember(remoteUrl) {
+                            val matrix = QRCodeWriter().encode(remoteUrl, BarcodeFormat.QR_CODE, 360, 360)
+                            val pixels = IntArray(360 * 360) { i -> if (matrix[i % 360, i / 360]) -16777216 else -1 }
+                            Bitmap.createBitmap(pixels, 360, 360, Bitmap.Config.ARGB_8888).asImageBitmap()
+                        }
+                        Image(image, "Pairing QR code", Modifier.size(160.dp))
+                        SelectionContainer { Text(remoteUrl, style = MaterialTheme.typography.bodySmall) }
+                        Button(onClick = { stopRemotePad() }) { Text("Stop controller") }
+                    } else {
+                        Text("Choose the S24's private Wi-Fi/hotspot address. A temporary link is created for this session.")
+                        if (remoteAddresses.isEmpty()) Text("No private IPv4 address detected. Connect Wi-Fi or enable a hotspot.")
+                        remoteAddresses.forEach { address ->
+                            Button(enabled = !remoteBusy, onClick = { startRemotePad(address) }) { Text(address.hostAddress.orEmpty()) }
+                        }
+                    }
+                    if (remoteError.isNotEmpty()) Text(remoteError, color = Color.Red)
+                }
+            },
+            confirmButton = { Button(onClick = { remoteDialogOpen = false }) { Text("Done") } }
+        )
+    }
 
     /** 应用自己的偏好：游戏内助手把手这类开关读它（每次 resume 重读——设置页可能刚改过） */
     private val prefs by lazy { PrefsStore(this) }
@@ -240,12 +358,15 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             override fun surfaceChanged(surface: Surface, width: Int, height: Int) {
                 if (!mine()) return
                 externalActive = true
+                localPad?.visibility = View.VISIBLE
                 runCatching { Native.externalSurface(surface) }   // 游戏画到那块屏上
                     .onFailure { AppLog.line("[RED] external surface rejected by the host: ${it.message}") }
             }
             override fun surfaceLost() {
                 if (!mine()) return
                 externalActive = false
+                localPad?.visibility = View.GONE
+                stopRemotePad()
                 runCatching { Native.externalSurface(null) }      // 屏没了：游戏回到手机
                     .onFailure { AppLog.line("[RED] external surface release failed: ${it.message}") }
             }
@@ -575,8 +696,12 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             overlay.reason == "conflict" -> AppLog.line("[RED] [mod] the pack already sets DM_ROMFS_OVERLAY; the selected mod is not applied")
             else -> AppLog.line("[RED] [mod] the selected mod is gone; not applied")
         }
+        // Xclipse must not inherit the bundled Adreno/Turnip driver by default. An explicit
+        // pack driver selection still wins and can be changed by the user in Run options.
+        if (exynosS24()) PackEnvStore.ensureDriverDefault(File(pack), "")
         val env = motion.envLines() +
-            (overlay?.romfs?.let { arrayOf("DM_ROMFS_OVERLAY=${it.absolutePath}") } ?: emptyArray())
+            (overlay?.romfs?.let { arrayOf("DM_ROMFS_OVERLAY=${it.absolutePath}") } ?: emptyArray()) +
+            (if (exynosS24()) arrayOf("DM_PIN_REPLAY=need") else emptyArray())
         if (!Native.start(pack, filesDir.path, titleId, resources.displayMetrics.densityDpi, env, this)) {
             endProcess()   // the save import asked to end: it happens at the next start
             return
@@ -590,10 +715,17 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     /** 游戏的视图树：SurfaceView + 助手层（准备完成才建——见类注释） */
     private fun installGameUi() {
+        nativeCaps = runCatching { Native.frontCaps() }.getOrDefault(0)
         val frame = FrameLayout(this)
         val surface = SurfaceView(this)
         surface.holder.addCallback(this)
         frame.addView(surface, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        if (nativeCaps and Native.FRONT_CAPS_PACKED_INPUT != 0) {
+            localPad = LocalPadView(this).also {
+                it.visibility = View.GONE
+                frame.addView(it, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            }
+        }
         // the assistant's layer: a ComposeView over the game's surface (the badge and the drawer; the game
         // keeps running under it — the assistant watches a running game, so nothing here holds the clock)
         val compose = ComposeView(this)
@@ -611,20 +743,18 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     @Composable
     private fun GameOverlayRoot() {
         Box(Modifier.fillMaxSize()) {
-            // 外接屏接着时的手机画面：宿主的所有帧都去了外接屏，SurfaceView 留着的是冻结的旧帧——
-            // 盖住它给出说明（不拦触摸：外接激活时本机的触摸就是手柄，走 Activity 的输入路径）
+            // Keep the native local gamepad visible. The pairing control is the only new overlay.
             if (externalActive) {
-                Box(
-                    Modifier.fillMaxSize().background(Color(15, 18, 22)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        stringResource(R.string.game_external_active_hint),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                        textAlign = TextAlign.Center,
-                    )
+                if (nativeCaps and Native.FRONT_CAPS_PACKED_INPUT == 0) {
+                    Box(Modifier.fillMaxSize().background(Color(15, 18, 22)), contentAlignment = Alignment.Center) {
+                        Text("Rebuild the runtime for the external controller layout", color = Color.White)
+                    }
                 }
+                Button(
+                    onClick = { openRemoteDialog() },
+                    modifier = Modifier.align(Alignment.TopCenter).padding(4.dp)
+                ) { Text(if (remoteUrl.isEmpty()) "iPhone 2P" else "iPhone 2P · LAN") }
+                if (remoteDialogOpen) RemotePadDialog()
             }
             // 助手的徽标：左边缘垂直居中的一条小把手，点它就滑出助手抽屉（抽屉仍从右缘滑出）。
             // 玩家可以在设置里收走它（那条把手是画面上的东西，游戏画面该是游戏的）。
@@ -709,7 +839,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         locale.configurationChanged()
     }
 
-    override fun onPause() { super.onPause(); if (gameUiReady) Native.lifecycle(0) }
+    override fun onPause() { stopRemotePad(); super.onPause(); if (gameUiReady) Native.lifecycle(0) }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) immersive()
@@ -721,6 +851,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        stopRemotePad()
         gameFiles.close()
         external?.stop()   // 外接屏：把它收起来，宿主那边也放回手机
         // 这一局没了：助手看到的页面状态回到主界面那一页
@@ -737,16 +868,29 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     //      the gamepad's controls, the host menu, and the game's touchscreen are all its to sort) ----
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (!gameUiReady) return true   // Loading 期：还没有宿主，触摸就地吃掉
-        val ids = mutableListOf<Int>(); val xs = mutableListOf<Float>(); val ys = mutableListOf<Float>()
-        for (i in 0 until e.pointerCount) { ids += e.getPointerId(i); xs += e.getX(i); ys += e.getY(i) }
-        Native.motion(e.source, e.deviceId, e.action, ids.toIntArray(), xs.toFloatArray(), ys.toFloatArray(), FloatArray(0))
+        val count = minOf(e.pointerCount, touchIds.size)
+        for (i in 0 until count) { touchIds[i] = e.getPointerId(i); touchXs[i] = e.getX(i); touchYs[i] = e.getY(i) }
+        if (nativeCaps and Native.FRONT_CAPS_PACKED_INPUT != 0) {
+            Native.touchPacked(e.source, e.deviceId, e.action, count, touchIds, touchXs, touchYs)
+        } else {
+            Native.motion(e.source, e.deviceId, e.action, touchIds.copyOf(count), touchXs.copyOf(count), touchYs.copyOf(count), FloatArray(0))
+        }
+        if (externalActive) localPad?.invalidate()
         return true
     }
 
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
         if (!gameUiReady) return super.onGenericMotionEvent(e)   // Loading 期：宿主还没载入，别碰它
         if (!isGamepad(e.deviceId)) return super.onGenericMotionEvent(e)
-        Native.motion(e.source, e.deviceId, e.action, IntArray(0), FloatArray(0), FloatArray(0), com.nx.android.input.PadAxes.read(e))
+        if (nativeCaps and Native.FRONT_CAPS_PACKED_INPUT != 0) {
+            Native.axesPacked(e.source, e.deviceId, e.getAxisValue(MotionEvent.AXIS_X), e.getAxisValue(MotionEvent.AXIS_Y),
+                e.getAxisValue(MotionEvent.AXIS_Z), e.getAxisValue(MotionEvent.AXIS_RZ),
+                e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+                e.getAxisValue(MotionEvent.AXIS_HAT_X), e.getAxisValue(MotionEvent.AXIS_HAT_Y),
+                e.getAxisValue(MotionEvent.AXIS_BRAKE), e.getAxisValue(MotionEvent.AXIS_GAS))
+        } else {
+            Native.motion(e.source, e.deviceId, e.action, IntArray(0), FloatArray(0), FloatArray(0), com.nx.android.input.PadAxes.read(e))
+        }
         return true
     }
 
@@ -839,3 +983,4 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
      */
     fun exitGame() = endProcess()
 }
+

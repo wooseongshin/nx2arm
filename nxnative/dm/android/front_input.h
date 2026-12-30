@@ -51,8 +51,11 @@ void dm_front_external_window(ANativeWindow *w);
 // 引导后的查询：壳支持哪些可选能力（DM_FRONT_CAPS_* 的按位或）。这是 Java 侧的探测口——每个游戏的
 // 运行库是自己的 libdmhost.so，旧运行库没有新符号，Java 用 runCatching 包住（UnsatisfiedLinkError =
 // 这个运行库是在外接屏之前构建的）。
-enum { DM_FRONT_CAPS_EXTERNAL = 4 };   // bit 2: 外接屏（dm_front_external_window）
+enum { DM_FRONT_CAPS_EXTERNAL = 4, DM_FRONT_CAPS_REMOTE_PAD = 8, DM_FRONT_CAPS_PACKED_INPUT = 16 };   // bit 2: 外接屏（dm_front_external_window）
 int dm_front_caps(void);
+int dm_front_overlay_snapshot(int width, int height, float *values, int count);
+// LAN input is explicitly P2; a claimed physical P2 is never stolen. Y grows upward.
+int dm_front_remote_pad(int connected, uint32_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry);
 
 // 引导后的查询：宿主菜单的「震动」开关当前是什么（壳用它启动自己的震动后端）。
 int dm_front_rumble_on(void);
@@ -69,3 +72,4 @@ void dm_lan_android_start(JavaVM *vm, JNIEnv *env, jobject ctx);
 // 幂等。漏了它体感整个不存在——v0.4.1-alpha04 的 App 形态从没启动过它，dumpsys sensorservice 里 App 的
 // uid 零注册，王国之泪按 R 瞄准不动。
 void dm_front_input_start(void);
+

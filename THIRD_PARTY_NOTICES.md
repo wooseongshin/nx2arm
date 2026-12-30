@@ -55,6 +55,7 @@ with them.
 |---|---|---|---|
 | The shader translation tool `dmsh_xlate` and its .NET dependencies (Humanizer, MessagePack, Gommon, Microsoft.IO.RecyclableMemoryStream, System.CodeDom) | MIT | `nxnative/dm/gfx/tools/dmsh_xlate_bin/` | `nxnative/dm/gfx/tools/dmsh_xlate_bin/NOTICE.md` and `LICENSES/` beside it |
 | `nx_extract` (the NSP reader) and LibHac 0.19.0 | GPL-3.0-or-later (its own code); LibHac is MIT | built from `nxnative/dm/tools/nx_extract/`, restored from NuGet | the repository's [LICENSE](LICENSE); the LibHac package is MIT |
+| ZXing core (QR code generation) | Apache-2.0 | Android app, version 3.5.3 | `android/app/src/main/assets/licenses/zxing-LICENSE.txt`, `zxing-NOTICE.txt`; https://github.com/zxing/zxing |
 | The .NET runtime the phone app ships | MIT | the app's environment archive (`payload.pkg`, at `tool/toolchain/dotnet`) | the .NET runtime's own terms, fetched from Microsoft |
 
 ## Fetched at run time or imported by the player, never shipped
@@ -73,3 +74,4 @@ and no extracted game assets, and the tool never downloads them. The game
 profiles hold interoperation metadata only: shader key hashes, offsets inside a
 module, and patch stubs of at most a few bytes of machine code. The README
 says what each of them is.
+

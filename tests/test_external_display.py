@@ -109,7 +109,7 @@ class ExternalDisplayTest(unittest.TestCase):
         self.assertIn('int dm_front_caps(void);', face)
         core = (ROOT / 'nxnative/dm/android/front_android.c').read_text(encoding='utf-8')
         self.assertIn('void dm_front_external_window(ANativeWindow *next)', core)
-        self.assertIn('int dm_front_caps(void) { return DM_FRONT_CAPS_EXTERNAL; }', core)
+        self.assertRegex(core, r'int dm_front_caps\(void\) \{ return DM_FRONT_CAPS_EXTERNAL(?: \| DM_FRONT_CAPS_[A-Z_]+)*; \}')
         # the app's JNI adapter: the surface and the probe, on the com.nx.android surface
         adapter = (ROOT / 'nxnative/dm/android/jni_android.c').read_text(encoding='utf-8')
         self.assertIn('Java_com_nx_android_game_Native_externalSurface', adapter)
@@ -135,3 +135,4 @@ class ExternalDisplayTest(unittest.TestCase):
         for res in ('values', 'values-zh'):
             strings = (ROOT / f'android/app/src/main/res/{res}/strings.xml').read_text(encoding='utf-8')
             self.assertIn('lib_external_display_hint', strings)
+

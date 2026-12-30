@@ -13,6 +13,7 @@
 #include "front_input.h"   // the plain-data input surface: the core below, the shells feed it
 #include "locale_android.h"   // select_game_language: the game's language from the device's locale
 #include "pad_slots.h"
+#include "remote_pad_slot.h"
 #include "overlay_layout.h"
 #include "stick_axis.h"
 #include "pixel_font.h"
@@ -123,7 +124,7 @@ void dm_front_external_window(ANativeWindow *next) {
     if (!next) { atomic_store(&g_ext_buttons, 0); atomic_store(&g_ext_presses, 0); atomic_store(&g_ext_menu, 0); dm_input_set(0, 0, 0, 0, 0); }
 }
 
-int dm_front_caps(void) { return DM_FRONT_CAPS_EXTERNAL; }
+int dm_front_caps(void) { return DM_FRONT_CAPS_EXTERNAL | DM_FRONT_CAPS_REMOTE_PAD | DM_FRONT_CAPS_PACKED_INPUT; }
 
 void dm_focus_set(int st); void dm_audio_suspend(int on); void guest_clock_freeze_for(int reason, int on); void dm_gfx_suspend(int on); void dm_thread_background(int on);
 // ---- settings (the pause menu's), kept in the files folder as KEY=VALUE lines ----
@@ -607,11 +608,9 @@ int dm_overlay_stick_at(int stick, float W, float H, float b[4]) {
 }
 static void stick_at_clear(void) { for (int s = 0; s < 2; s++) for (int a = 0; a < 2; a++) atomic_store(&g_stick_at[s][a], 0); }
 // Geometry and state come from the same tables and saved settings as native hit-testing.
-JNIEXPORT jfloatArray JNICALL Java_org_nx2a_ExternalActivity_externalOverlay(JNIEnv *env, jclass cls, jint width, jint height) {
-    (void)cls;
-    if (width <= 0 || height <= 0) return NULL;
+int dm_front_overlay_snapshot(int width, int height, float *values, int count) {
+    if (width <= 0 || height <= 0 || !values || count < 6 + OV_N * 9) return 0;
     int layout = ov_layout_for_size(width, height);
-    jfloat values[6 + OV_N * 9];
     int state = dm_menu_state();
     values[0] = layout; values[1] = dm_overlay_scale(); values[2] = dm_overlay_opacity(); values[3] = state < 0 ? -1 : state & 0xffffff;
     for (int i = 0; i < OV_N; i++) {
@@ -627,6 +626,12 @@ JNIEXPORT jfloatArray JNICALL Java_org_nx2a_ExternalActivity_externalOverlay(JNI
     }
     values[4 + OV_N * 9] = dm_overlay_visible();
     values[5 + OV_N * 9] = OVM_VIEW_ROWS;   // the menu's rows (ExternalActivity's drawMenu and drawEditor: the panel's height and fit)
+    return 6 + OV_N * 9;
+}
+JNIEXPORT jfloatArray JNICALL Java_org_nx2a_ExternalActivity_externalOverlay(JNIEnv *env, jclass cls, jint width, jint height) {
+    (void)cls;
+    float values[6 + OV_N * 9];
+    if (!dm_front_overlay_snapshot(width, height, values, 6 + OV_N * 9)) return NULL;
     jfloatArray out = (*env)->NewFloatArray(env, (jsize)(6 + OV_N * 9));
     if (out) (*env)->SetFloatArrayRegion(env, out, 0, (jsize)(6 + OV_N * 9), values);
     return out;
@@ -1617,8 +1622,35 @@ int dm_front_axes(int32_t source, int32_t device, const float axis[8]) {
     if (atomic_load(&g_tx_on)) return tx_axes(axis);
     return axes_data(source, device, axis);
 }
+// Unlike pad_player(), this path never gives the first LAN controller P1. The slot lock
+// protects it from a physical controller arriving concurrently. No JNI or UI dispatch here.
+static int g_remote_pad_owner;
+int dm_front_remote_pad(int connected, uint32_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
+    pthread_mutex_lock(&g_slot_mu);
+    const void *owner = &g_remote_pad_owner;
+    if (!connected) {
+        if (remote_pad_release(&g_slots, owner)) {
+            dm_pad_set_player(1, 0, 0, 0, 0, 0);
+            dm_pad_players(pad_slot_mask(&g_slots) | 1);
+        }
+        pthread_mutex_unlock(&g_slot_mu); return 1;
+    }
+    if (!remote_pad_claim(&g_slots, owner)) { pthread_mutex_unlock(&g_slot_mu); return 0; }
+    if (atomic_load(&g_bg) || atomic_load(&g_menu) || atomic_load(&g_tx_on)) {
+        buttons = 0; lx = ly = rx = ry = 0;
+    }
+    int32_t x, y, u, v;
+    dm_stick_xy((float)lx / DM_STICK_MAX, (float)ly / DM_STICK_MAX, &x, &y);
+    dm_stick_xy((float)rx / DM_STICK_MAX, (float)ry / DM_STICK_MAX, &u, &v);
+    dm_pad_set_player(1, buttons & 0xffffu, x, y, u, v);
+    dm_pad_players(pad_slot_mask(&g_slots) | 1);
+    pthread_mutex_unlock(&g_slot_mu); return 1;
+}
 int dm_front_pointers(int32_t source, int32_t device, int32_t action, int32_t action_pointer, const dm_front_pointer *pointers, int n) {
     if ((source & AINPUT_SOURCE_TOUCHSCREEN) != AINPUT_SOURCE_TOUCHSCREEN) return 0;
+    // The App adapter sends raw pointer data, not ExternalActivity.externalTouch().
+    // Without this flag the legacy external-input loop can overwrite P1 with a neutral report.
+    if (dm_external_active()) atomic_store(&g_ext_touch_enabled, 1);
     struct dm_front_input in = {.source = source, .device = device, .action = action, .action_pointer = action_pointer,
                                 .pointers = n < 16 ? n : 16};
     for (int i = 0; i < in.pointers; i++) in.p[i] = pointers[i];
@@ -2130,3 +2162,4 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     dm_haptics_android_start(act->vm, act->env, act->clazz, atomic_load(&g_set_rumble)); dm_lan_android_start(act->vm, act->env, act->clazz);
     dm_front_input_start();
 }
+

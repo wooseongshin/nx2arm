@@ -24,6 +24,15 @@ object Native {
 
     /** [frontCaps] 的能力位 bit 2：外接屏（dm_front_external_window） */
     const val FRONT_CAPS_EXTERNAL = 4
+    const val FRONT_CAPS_REMOTE_PAD = 8
+    const val FRONT_CAPS_PACKED_INPUT = 16
+
+    @JvmStatic external fun overlayPacked(width: Int, height: Int, out: FloatArray): Boolean
+    @JvmStatic external fun touchPacked(source: Int, device: Int, action: Int, count: Int,
+                                        ids: IntArray, xs: FloatArray, ys: FloatArray): Boolean
+    @JvmStatic external fun axesPacked(source: Int, device: Int, lx: Float, ly: Float, rx: Float, ry: Float,
+                                       lt: Float, rt: Float, hx: Float, hy: Float, brake: Float, gas: Float): Boolean
+    @JvmStatic external fun remotePad(connected: Boolean, buttons: Int, lx: Int, ly: Int, rx: Int, ry: Int): Boolean
 
     /** 游戏性能模式（系统的游戏档位推给宿主，宿主据此换节奏策略） */
     @JvmStatic external fun perfGameMode(mode: Int)
@@ -43,3 +52,4 @@ object Native {
     /** 宿主现在的音频输出设备（0 = 跟随系统） */
     @JvmStatic external fun audioGet(): Int
 }
+

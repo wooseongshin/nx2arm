@@ -201,6 +201,7 @@ android {
         implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
         implementation("androidx.hilt:hilt-lifecycle-viewmodel-compose:1.3.0")
         implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+        implementation("com.google.zxing:core:3.5.3") // local pairing QR, no network lookup
         implementation("com.google.dagger:hilt-android:2.60.1")
         ksp("com.google.dagger:hilt-compiler:2.60.1")
         // adb's wireless debugging pairing needs the TLS session's keying material, which the
@@ -272,3 +273,4 @@ tasks.named("check") { dependsOn(checkArchitectureBoundaries) }
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
     dependsOn(copyGameList)
 }
+

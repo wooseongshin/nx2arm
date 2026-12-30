@@ -505,3 +505,25 @@ The save manager keeps its own path for the two callers that cannot work on the 
 
 An Android shader profile can set `android_dynamic_slots` to `on` in `game.tsv` to bind separate texture, sampler and texel buffer arrays from the driver slots (requires `tex_dyn_slots on`; FINAL FANTASY RESONANCE's Niagara particle parameters are texel buffer arrays). `android_subgroup_size` selects the translator's subgroup size; its default is 128. For a packed texture handle read directly from game memory, `android_shader_handles.tsv` gives the shader key, guest handle, replacement slot handle and expected number of sites. The shader builder applies these rules to the translated game shader and checks the site count. Paper Mario: The Thousand-Year Door uses this for the animated save block on Adreno 840.
 
+
+
+## Optional LAN Player 2 and packed Android input
+
+The Android app's external-display mode offers an explicitly started, local
+Safari controller. `RemotePadServer.java` is a bounded, single-connection
+WebSocket receiver on a selected private IPv4 interface; it serves the
+`remote_pad.html` asset from a random per-session URL. The receiver publishes a
+10-byte state (16-bit buttons plus four signed 16-bit axes, little endian)
+directly by primitive JNI to the Android front's fixed P2 slot. It releases
+the slot and neutralizes input on disconnect, inactivity or activity pause.
+The physical slot allocator cannot replace a claimed P2. The existing
+one-player game fallback in the shared HID implementation is unchanged.
+
+New runtime capability bits let the app reuse 16-entry touch buffers and send
+external controller axes as primitive JNI arguments. Older data packs retain
+the original motion entry point until their runtime is rebuilt. On the
+Exynos S24, the app defaults to the system Vulkan driver when a driver was
+not selected and requests adaptive replay affinity; the pack's explicit rows
+still win. The adaptive policy uses performance cores, rather than only the
+single prime core, on single-prime SoCs. See [S24_OPTIMIZED.md](S24_OPTIMIZED.md)
+for the usage, protocol and verification boundaries.
