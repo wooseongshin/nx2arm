@@ -80,3 +80,35 @@ not Android ART/JNI, Wi-Fi, game's input sampling, or the monitor.
 The Android SDK/NDK, full checkout and physical devices were not
 available in the host test environment; the repository's push CI
 provides a separate full-suite and native-build gate.
+
+## Four-game local co-op target matrix
+
+The four existing Android profiles are preserved (see their `android.tsv` and
+`game.tsv`). All four are upstream-playable on other devices; none has been
+certified for local two-player mode on SM-S921N. Do not change correct guest
+memory, shader tables or per-game patches to meet an arbitrary FPS target.
+The APK CI validates that the rolling game-profile package actually contains
+all four targeted versions and their shader manifests before publishing artifacts.
+
+| Title | Known upstream build | Upstream evidence | S24 local co-op acceptance |
+| --- | --- | --- | --- |
+| Untitled Goose Game | 1.1.2 (v458752) | 60 FPS on S23 Ultra/Y700; existing launch-crash patch | 10 cold starts; both players walk, honk, grab; finish a shared task and reload save |
+| Moving Out 2 | 1.3.315 (v327680) | Y700 60 FPS; 8 GiB *virtual* alias region fixes startup | Two movers join, independently grab and move an object, complete level, retry and reload; offline local mode |
+| Kirby's Return to Dream Land Deluxe | 1.0.0 (v0) | AYN Thor 60 FPS; console font requirement, short yield watchdog issue | Correct fonts, P2 joins/drops, both move, jump and attack; finish a level/reload. Use legitimately supplied system fonts where required |
+| Super Mario Bros. Wonder | 1.2.1 (v327680) | Y700 60 FPS, dips under load; GPU timings dependent on driver | Join P2 on character selection; both move/jump, collect a Wonder Flower, finish a stage, save and reload |
+
+For **each** game on the actual S24: game version and driver recorded; 10 cold
+starts, 30 minutes of two-player gameplay including a level/task completion;
+verify independent input, simultaneous direction/buttons, iPhone reconnect,
+HDMI reconnect, save/reload, no stuck input, crash, obvious corruption or audio
+underrun; record p50/p95/p99 frame times, CPU replay, GPU time, temperature and
+throttling, peak RSS and high-speed-camera input-to-photon latency. Compare
+stock firmware and settings before any optional kernel tuning. Start at the
+system Vulkan driver, original game FPS, no frame generation, no forced clocks.
+Choose per-game changes only after reproducing a measured bottleneck. Do not
+assume Qualcomm/Turnip settings apply to Xclipse. Graphics and game validation
+require the actual devices and user-owned game data. No game assets are shipped.
+
+Manual test APK builds may fall back to existing lexical-only search if the
+optional upstream embedding-model release cannot be fetched. Tagged releases
+retain the strict download gate. This fallback changes search ranking only.

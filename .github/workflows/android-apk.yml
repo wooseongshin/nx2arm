@@ -95,6 +95,9 @@ jobs:
         # as a release of a PUBLIC repository (zFitness/public-dist), so this needs no secret and no token:
         # the build's own GH_TOKEN (below) is only there to lift the API's rate limit. The step fails if the
         # download fails: a release that ships without the model would quietly ship the lexical half alone.
+        # A manual test APK may use the existing lexical-only search fallback.
+        # Tagged releases still require a successful semantic model download.
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
         run: python devtools/fetch_memory_model.py
         env:
           GH_TOKEN: ${{ github.token }}   # not needed for a public repository: it only lifts the API's rate limit
@@ -110,7 +113,9 @@ jobs:
         # The app does not carry the game profiles (half a gigabyte of shader tables): the player imports a package into
         # their own folder (the environment check has the button). The APK build cuts it beside the assets (the cache) and
         # the app carries only its manifest; this step puts the package in the run's artifact.
-        run: ls -la packaging/android-apk/.cache/profiles/
+        run: |
+          ls -la packaging/android-apk/.cache/profiles/
+          python tests/test_s24_coop_profiles.py --packages packaging/android-apk/.cache/profiles/
       - uses: actions/upload-artifact@v7
         with:
           name: nx2arm-game-profiles
