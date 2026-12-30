@@ -62,7 +62,7 @@ int main(void) {
         cc = shutil.which('cc')
         if not cc:
             self.skipTest('C compiler required')
-        core = (ANDROID/'front_android.c').read_text()
+        core = (ANDROID/'front_android.c').read_text(encoding="utf-8")
         start = core.index('static int g_remote_pad_owner;')
         end = core.index('int dm_front_pointers(', start)
         impl = core[start:end]
@@ -248,7 +248,7 @@ public class Harness {
         node = shutil.which('node')
         if not node:
             self.skipTest('Node.js required for browser protocol simulation')
-        page = (ROOT/'android/app/src/main/assets/remote_pad.html').read_text()
+        page = (ROOT/'android/app/src/main/assets/remote_pad.html').read_text(encoding="utf-8")
         script = re.search(r'<script>(.*?)</script>', page, re.S).group(1)
         runner = r"""
 const vm = require('vm'), assert = require('assert');

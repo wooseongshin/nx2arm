@@ -45,6 +45,7 @@ class OverlayVisibility(unittest.TestCase):
 #include "front.h"
 #include "overlay_layout.h"
 #include "pad_slots.h"
+#include "remote_pad_slot.h"
 #include "stick_axis.h"
 typedef struct { int32_t id; float x, y; } dm_front_pointer;   // front_input.h's pointer (jni.h is not on the host include path)
 static _Atomic int g_set_overlay, g_overlay, g_pads, g_edit, g_menu_btn = 1;
@@ -130,6 +131,7 @@ static int g_ptr_ctl[32];
 static float g_ptr_origin[32][2];
 static struct { int id, moved; } g_drag = {-1, 0};
 static _Atomic int g_menu, g_sp_on, g_tx_on, g_pad_in, g_knob[2][2];
+static _Atomic int g_bg, g_ext_touch_enabled; // HDMI and remote-pad dispatch state
 static _Atomic int64_t g_menu_t, g_press_t[16], g_stick_t[2];
 static struct { int sel; } g_tx;
 static int g_tx_mu;
