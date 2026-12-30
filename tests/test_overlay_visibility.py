@@ -177,6 +177,9 @@ static uint64_t key_bit(int code) { return code == TEST_PAD_KEY ? DM_BTN_A : 0; 
 static int tx_key(int32_t source, int32_t device, int32_t code, int32_t action, int32_t meta) { (void)source; (void)device; (void)code; (void)action; (void)meta; return 1; }
 static void tx_changed(void) {}
 void dm_pad_players(uint32_t n) { assert(n & 1); players_mask = n; }
+void dm_lan_motion(int player, int active, const float *acc, const float *gyro, int64_t ns) {
+    (void)player; (void)active; (void)acc; (void)gyro; (void)ns;
+}
 uint32_t dm_player_npad(int p) { return (uint32_t)p; }
 static int one_player_game;   // hle_hid.c: a one-player game merges every player into player 1
 int dm_player_seen_as(int p) { return p < 0 ? -1 : one_player_game ? 0 : p; }

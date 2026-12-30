@@ -51,7 +51,7 @@ static void feed(double gx, double gy, double gz, double seconds) {   /* revolut
     }
 }
 static double down_error(void) {   /* degrees between the direction's down, -(dir[2], dir[5], dir[8]), and the gravity fed */
-    SixAxisState s; six_sample(&s, (int64_t)(clock_ns / SIX_PERIOD_NS), 1);
+    SixAxisState s; six_sample(&s, (int64_t)(clock_ns / SIX_PERIOD_NS), 0);
     double d[3] = {-s.dir[2], -s.dir[5], -s.dir[8]}, dot = d[0] * acc[0] + d[1] * acc[1] + d[2] * acc[2];
     return acos(fmax(-1, fmin(1, dot))) * 180 / M_PI;
 }
@@ -66,13 +66,13 @@ int main(int argc, char **argv) {
     acc[0] = 0; acc[1] = 0; acc[2] = -1; feed(0, 0, 0, 0.5);
     if (!strcmp(argv[1], "pitch")) { feed(0.1, 0, 0, 1); printf("%.3f\n", down_error()); return 0; }   /* 36 degrees up, gravity turning with it */
     if (!strcmp(argv[1], "yaw")) {   /* 90 degrees about the vertical: the controller's x axis then points along world y */
-        feed(0, 0, 0.25, 1); six_sample(&s, (int64_t)(clock_ns / SIX_PERIOD_NS), 1);
+        feed(0, 0, 0.25, 1); six_sample(&s, (int64_t)(clock_ns / SIX_PERIOD_NS), 0);
         printf("%.3f %.3f %.3f\n", s.dir[0], s.dir[1], s.dir[2]); return 0;
     }
     if (!strcmp(argv[1], "repeat")) {   /* a sample whose time did not advance turns nothing, though the gyroscope says 1 rev/s */
         SixAxisState t; float g[3] = {1, 0, 0}; double most = 0;
-        six_sample(&s, (int64_t)(clock_ns / SIX_PERIOD_NS), 1); dm_motion_set(acc, g, (int64_t)clock_ns);
-        six_sample(&t, (int64_t)(clock_ns / SIX_PERIOD_NS), 1);
+        six_sample(&s, (int64_t)(clock_ns / SIX_PERIOD_NS), 0); dm_motion_set(acc, g, (int64_t)clock_ns);
+        six_sample(&t, (int64_t)(clock_ns / SIX_PERIOD_NS), 0);
         for (int i = 0; i < 9; i++) most = fmax(most, fabs((double)t.dir[i] - s.dir[i]));
         printf("%.6f\n", most); return 0;
     }

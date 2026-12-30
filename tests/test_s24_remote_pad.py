@@ -287,8 +287,8 @@ console.log(JSON.stringify(sent));
         import json
         with tempfile.TemporaryDirectory() as tmp:
             js = Path(tmp)/'pad.js'
-            js.write_text(script)
-            lines = json.loads(subprocess.check_output([node, '-e', runner, str(js)], text=True))
+            js.write_text(script, encoding='utf-8')
+            lines = json.loads(subprocess.check_output([node, '-e', runner, str(js)], text=True, encoding='utf-8'))
         self.assertEqual(lines[-5:], [
             '00000000000000000000', '01000000000000000000',
             '0100ff7f000000000000', '0000ff7f000000000000',

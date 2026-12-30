@@ -13,7 +13,7 @@ class Dual(unittest.TestCase):
     def test_independent_tracks(self):
         if not shutil.which("cc"):
             self.skipTest("C compiler required")
-        s=(HOST/"hle_hid.c").read_text()
+        s=(HOST/"hle_hid.c").read_text(encoding='utf-8')
         code=s[s.index("typedef struct { int64_t delta_ns, sampling; float acc"):s.index("// SixAxisSensorHandle: byte")]
         with tempfile.TemporaryDirectory() as d:
             exe=Path(d)/"tracks"
@@ -57,7 +57,7 @@ int main(void){
 
     def test_browser_motion(self):
         if not shutil.which('node'): self.skipTest('node required')
-        script=(ROOT/'android/app/src/main/assets/remote_pad.html').read_text().split('<script>')[1].split('</script>')[0]
+        script=(ROOT/'android/app/src/main/assets/remote_pad.html').read_text(encoding='utf-8').split('<script>')[1].split('</script>')[0]
         pre=r"""
 const assert=require('assert'), elements={}, events={}, sent=[];
 const document={querySelector:s=>elements[s]??={classList:{add(){},remove(){}}},querySelectorAll:()=>[],addEventListener(){}};
@@ -82,7 +82,7 @@ function setInterval(){}
   stopMotion();assert.equal(sent.at(-1)[0],0);assert(!events.devicemotion);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
-        subprocess.run(['node'],input=pre+script+post,text=True,check=True)
+        subprocess.run(['node'],input=pre+script+post,text=True,encoding='utf-8',check=True)
 
     def test_two_tls_controllers(self):
         if not all(shutil.which(k) for k in ('java','keytool')): self.skipTest("JDK required")
