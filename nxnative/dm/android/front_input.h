@@ -51,10 +51,12 @@ void dm_front_external_window(ANativeWindow *w);
 // 引导后的查询：壳支持哪些可选能力（DM_FRONT_CAPS_* 的按位或）。这是 Java 侧的探测口——每个游戏的
 // 运行库是自己的 libdmhost.so，旧运行库没有新符号，Java 用 runCatching 包住（UnsatisfiedLinkError =
 // 这个运行库是在外接屏之前构建的）。
-enum { DM_FRONT_CAPS_EXTERNAL = 4, DM_FRONT_CAPS_REMOTE_PAD = 8, DM_FRONT_CAPS_PACKED_INPUT = 16 };   // bit 2: 外接屏（dm_front_external_window）
+enum { DM_FRONT_CAPS_EXTERNAL = 4, DM_FRONT_CAPS_REMOTE_PAD = 8, DM_FRONT_CAPS_PACKED_INPUT = 16, DM_FRONT_CAPS_LAN_DUAL = 32 };   // bit 2: 外接屏（dm_front_external_window）
 int dm_front_caps(void);
 int dm_front_overlay_snapshot(int width, int height, float *values, int count);
-// LAN input is explicitly P2; a claimed physical P2 is never stolen. Y grows upward.
+// LAN input uses explicit slots and cannot steal a physical pad. Y grows upward.
+int dm_front_lan_pad(int slot, int live, uint32_t b, int32_t x, int32_t y, int32_t u, int32_t v);
+void dm_front_lan_motion(int slot, int reset, const float *a, const float *g);
 int dm_front_remote_pad(int connected, uint32_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry);
 
 // 引导后的查询：宿主菜单的「震动」开关当前是什么（壳用它启动自己的震动后端）。

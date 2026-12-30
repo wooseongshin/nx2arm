@@ -124,7 +124,7 @@ void dm_front_external_window(ANativeWindow *next) {
     if (!next) { atomic_store(&g_ext_buttons, 0); atomic_store(&g_ext_presses, 0); atomic_store(&g_ext_menu, 0); dm_input_set(0, 0, 0, 0, 0); }
 }
 
-int dm_front_caps(void) { return DM_FRONT_CAPS_EXTERNAL | DM_FRONT_CAPS_REMOTE_PAD | DM_FRONT_CAPS_PACKED_INPUT; }
+int dm_front_caps(void) { return DM_FRONT_CAPS_EXTERNAL | DM_FRONT_CAPS_REMOTE_PAD | DM_FRONT_CAPS_PACKED_INPUT | DM_FRONT_CAPS_LAN_DUAL; }
 
 void dm_focus_set(int st); void dm_audio_suspend(int on); void guest_clock_freeze_for(int reason, int on); void dm_gfx_suspend(int on); void dm_thread_background(int on);
 // ---- settings (the pause menu's), kept in the files folder as KEY=VALUE lines ----
@@ -480,7 +480,9 @@ static uint64_t pad_axis_buttons(const float axes[8]) {
     if (axes[7] > 0.5f) b |= DM_BTN_DOWN;
     return b;
 }
+static int g_remote_pad_owner[2];
 static void pad_publish(int p) {   // caller holds g_slot_mu
+    if ((unsigned)p < 2 && g_slots.owner[p] == &g_remote_pad_owner[p]) return;
     uint64_t b = g_btn[p] | (p ? 0 : g_shake_btn) | pad_axis_buttons(g_ax[p]);
     int32_t lx, ly, rx, ry; dm_stick_xy(g_ax[p][0], g_ax[p][1], &lx, &ly); dm_stick_xy(g_ax[p][2], g_ax[p][3], &rx, &ry);
     dm_pad_set_player(p, b, lx, -ly, rx, -ry);   // Android's y grows downward, the Switch's upward
@@ -1622,29 +1624,46 @@ int dm_front_axes(int32_t source, int32_t device, const float axis[8]) {
     if (atomic_load(&g_tx_on)) return tx_axes(axis);
     return axes_data(source, device, axis);
 }
-// Unlike pad_player(), this path never gives the first LAN controller P1. The slot lock
+// Each pairing URL has a fixed player. The slot lock
 // protects it from a physical controller arriving concurrently. No JNI or UI dispatch here.
-static int g_remote_pad_owner;
-int dm_front_remote_pad(int connected, uint32_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
+
+int dm_front_lan_pad(int slot, int connected, uint32_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
+    if ((unsigned)slot >= 2) return 0;
     pthread_mutex_lock(&g_slot_mu);
-    const void *owner = &g_remote_pad_owner;
+    const void *owner = &g_remote_pad_owner[slot];
     if (!connected) {
-        if (remote_pad_release(&g_slots, owner)) {
-            dm_pad_set_player(1, 0, 0, 0, 0, 0);
+        if (remote_release_at(slot, &g_slots, owner)) {
+            dm_lan_motion(slot, 0, NULL, NULL, 0);
+            dm_pad_set_player(slot, 0, 0, 0, 0, 0);
             dm_pad_players(pad_slot_mask(&g_slots) | 1);
         }
         pthread_mutex_unlock(&g_slot_mu); return 1;
     }
-    if (!remote_pad_claim(&g_slots, owner)) { pthread_mutex_unlock(&g_slot_mu); return 0; }
+    int fresh = !g_slots.owner[slot];
+    if (!remote_claim_at(slot, &g_slots, owner)) { pthread_mutex_unlock(&g_slot_mu); return 0; }
+    if (fresh) dm_lan_motion(slot, 1, NULL, NULL, 0);
     if (atomic_load(&g_bg) || atomic_load(&g_menu) || atomic_load(&g_tx_on)) {
         buttons = 0; lx = ly = rx = ry = 0;
     }
     int32_t x, y, u, v;
     dm_stick_xy((float)lx / DM_STICK_MAX, (float)ly / DM_STICK_MAX, &x, &y);
     dm_stick_xy((float)rx / DM_STICK_MAX, (float)ry / DM_STICK_MAX, &u, &v);
-    dm_pad_set_player(1, buttons & 0xffffu, x, y, u, v);
+    dm_pad_set_player(slot, buttons & 0xffffu, x, y, u, v);
     dm_pad_players(pad_slot_mask(&g_slots) | 1);
     pthread_mutex_unlock(&g_slot_mu); return 1;
+}
+
+int dm_front_remote_pad(int live, uint32_t b, int32_t x, int32_t y, int32_t u, int32_t v) {
+    return dm_front_lan_pad(1, live, b, x, y, u, v);
+}
+void dm_front_lan_motion(int slot, int reset, const float *a, const float *g) {
+    if ((unsigned)slot >= 2) return;
+    pthread_mutex_lock(&g_slot_mu);
+    if (g_slots.owner[slot] == &g_remote_pad_owner[slot]) {
+        int clear = reset || atomic_load(&g_bg) || atomic_load(&g_menu) || atomic_load(&g_tx_on);
+        dm_lan_motion(slot, 1, clear ? NULL : a, g, mono_ns());
+    }
+    pthread_mutex_unlock(&g_slot_mu);
 }
 int dm_front_pointers(int32_t source, int32_t device, int32_t action, int32_t action_pointer, const dm_front_pointer *pointers, int n) {
     if ((source & AINPUT_SOURCE_TOUCHSCREEN) != AINPUT_SOURCE_TOUCHSCREEN) return 0;

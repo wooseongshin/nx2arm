@@ -63,7 +63,7 @@ int main(void) {
         if not cc:
             self.skipTest('C compiler required')
         core = (ANDROID/'front_android.c').read_text(encoding="utf-8")
-        start = core.index('static int g_remote_pad_owner;')
+        start = core.index('int dm_front_lan_pad(')
         end = core.index('int dm_front_pointers(', start)
         impl = core[start:end]
         preamble = r"""
@@ -73,6 +73,11 @@ int main(void) {
 #include "remote_pad_slot.h"
 #include "stick_axis.h"
 static pad_slots g_slots;
+static int g_remote_pad_owner[2];
+static int64_t mono_ns(void) { return 1; }
+void dm_lan_motion(int p,int live,const float *a,const float *g,int64_t t) {
+    (void)p; (void)live; (void)a; (void)g; (void)t;
+}
 static pthread_mutex_t g_slot_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int g_bg, g_menu, g_tx_on;
 static uint32_t mask;
@@ -87,6 +92,12 @@ void dm_pad_players(uint32_t m) { mask=m; }
 int main(void) {
     assert(dm_front_remote_pad(1, 0x10001, 32767, 0, 0, -32767));
     assert(player==1 && mask==3 && buttons2==1 && lx2==32767 && ry2==-32767);
+    assert(dm_front_lan_pad(0,1,2,0,0,0,0));
+    assert(player==0 && mask==3 && buttons2==2);
+    assert(g_slots.owner[1] && g_slots.owner[0]!=g_slots.owner[1]);
+    assert(!dm_front_lan_pad(2,1,0,0,0,0,0));
+    assert(dm_front_lan_pad(0,0,0,0,0,0,0));
+    assert(mask==3 && g_slots.owner[1]);
     int p1=1, p2=2;
     assert(pad_slot_take(&g_slots,&p1,"physical 1")==0);
     atomic_store(&g_menu,1);

@@ -1,25 +1,47 @@
-# Galaxy S24 / iPhone local co-op (experimental branch)
+# Galaxy S24 host with Galaxy S26 and iPhone 12 controllers
 
-Target: SM-S921N / Exynos 2400, Xclipse 940. Keep the frozen arm branch, game
-profiles, guest binaries and existing per-game correctness settings unchanged.
-No game files or keys are part of this change.
+Experimental Android branch. No game data, keys or TLS identity are included.
 
-## Use
+## Pairing
 
-1. Build the Android app from this branch with the existing packaging workflow.
-   Select the new edge/build core and rebuild the game's runtime before playing.
-2. In the game's run options select the system Vulkan driver (Xclipse, not
-   Adreno/Turnip) and enable external display. Connect the USB-C/HDMI monitor.
-3. Connect both phones to a trusted local Wi-Fi network (or the S24 hotspot).
-   Tap **iPhone 2P** on the S24, choose its reachable private IPv4 address,
-   scan the QR code with the iPhone camera, open Safari and tap Connect.
-4. Enter the game's local multiplayer mode. S24 touch remains P1; the web pad
-   claims P2. Stop the session in the pairing dialog or leave the game.
+1. Build this branch, select its edge core and rebuild the game's runtime.
+   Old packs without capability 32 need rebuilding. Use system Vulkan for
+   Exynos/Xclipse. Enable external display and connect the S24 to the TV.
+2. Join the same trusted private Wi-Fi. Open **LAN 1P + 2P** on the S24.
+   Choose the S24 LAN address for buttons and sticks over HTTP. For motion,
+   select **Use HTTPS** first and follow the certificate requirements below.
+3. Scan the first QR with S26 Chrome. Tap **Show 2P QR** and scan that code
+   with iPhone 12 Safari. Tap **Connect** on each, then **Done** on the S24.
+   The QR determines player number. Pair in either order. Keep browsers visible.
+4. For motion, tap **Motion** on each phone, allow sensor access and place
+   each face up on a level surface until **Motion on** appears. Use **Reset**
+   after changing grip or orientation, laying the phone flat again. Try small
+   tilts first. If permission is denied, buttons and sticks still work.
+5. Enter local multiplayer in the game. Verify each controller separately,
+   then together. Disconnect one and check the other still works. Pausing the
+   S24 app or losing the display stops both listeners. Reopen for fresh links.
 
-A physical P2 already in use is not stolen. Games that only support P1 can
-still merge other controller slots under the existing guest HID semantics.
-The web pad is an independent local controller, not the upstream PocketPad
-Windows protocol or Android Bluetooth HID mode. It requires no PC or iOS app.
+## HTTPS setup for motion
+
+Use a dedicated PKCS#12 server identity (.p12) with its private key and
+certificate chain. Its IP subject alternative name must match the selected
+S24 IPv4 address. Both phones must already trust its issuer. Use a stable
+LAN address and a certificate from your own managed test PKI. Import only the
+server identity on the S24 using the file picker, enter its password, then tap
+the matching address. The server loads the identity in memory. Never distribute
+the private key to controllers or bypass browser warnings. No automatic
+certificate provisioning is included. If the IP changes, update the identity.
+HTTP has no motion channel and is unencrypted. Never expose either port publicly.
+
+## Game evidence
+
+The [port list](PORT_CHECKLIST.md) marks Super Mario Odyssey 1.4.1 playable
+and documents a shake to throw Cappy. Try P1 motion there first. Tears of the
+Kingdom 1.4.3 and Breath of the Wild 1.9.0 are experimental aiming candidates.
+Nintendo Switch Sports has no entry in the checked list. Mario Golf: Super Rush
+and Mario Kart 8 Deluxe are unchecked. A playable profile does not establish
+two-player motion support. Two LAN players are two Npad slots, not independent
+left and right motion sources for each hand. No new game port is claimed.
 
 ## Performance choices
 
@@ -31,11 +53,10 @@ Windows protocol or Android Bluetooth HID mode. It requires no PC or iOS app.
   empty arrays or axis-array copies on the new path. Old runtime fallback stays.
 - The browser sends immediate 10-byte binary input snapshots and a 100 ms
   heartbeat, not JSON. The receiver uses a dedicated socket thread and reuses
-  its frame buffers, then passes primitives directly to the native P2 state.
+  its frame buffers, then passes primitives directly to the native player state.
   The 750 ms inactivity watchdog and lifecycle close release held input.
 - The explicit per-session URL is random, origin/host checked, and bound to
-  one address selected on the S24. This is plain HTTP/WS on a trusted LAN,
-  not an encrypted remote-access service. Never expose the port publicly.
+  one address selected on the S24. The HTTPS option also checks the HTTPS origin and uses WSS.
 - For Exynos S24 the existing adaptive replay affinity is requested by default
   (pack settings win), selecting the performance cluster on a single-prime
   SoC when replay is slow. Existing ADPF and thermal-aware pacing stay in
@@ -48,14 +69,14 @@ Windows protocol or Android Bluetooth HID mode. It requires no PC or iOS app.
 
 ## Validation
 
-Run `python -m unittest discover tests -p 'test_s24_remote_pad.py' -v`
+Run `python -m unittest discover tests -p 'test_s24*.py' -v`
 followed by the full test suite and Android NDK/Gradle builds. The focused
 tests exercise production Java socket IO, browser-generated binary packets,
-watchdog and invalid traffic, real native P2 slot allocation and replay CPU
+watchdog and invalid traffic, native dual slot allocation and replay CPU
 mask logic. They can run without a game, firmware, GPU or Android phone.
 
 A host/JVM simulation is not an Android/iOS device test. For release readiness,
-run the following on SM-S921N and an iPhone, with legitimately supplied games:
+run the following on SM-S921N with an S26 and iPhone 12, with legitimately supplied games:
 
 - Build and install only a test APK with permission; rebuild the data pack.
 - Connect/disconnect the monitor and pair/stop/reconnect the iPhone; verify
@@ -66,6 +87,14 @@ run the following on SM-S921N and an iPhone, with legitimately supplied games:
 - Record touch-to-photon latency with a high-speed camera, including the monitor
   and iPhone path, baseline vs new branch. Host processing/loopback observations
   are not a substitute. No measured S24 FPS or real iPhone pairing is claimed.
+
+### Dual-controller checks
+
+The dual test uses two concurrent JVM TLS WebSockets with a temporary test
+identity. It checks slot routing and release, sensor bytes in a Node browser
+simulation, and the actual HID filter in a C harness. No physical hardware
+or game is exercised. Check browser permissions, axis signs and input latency
+on both devices before relying on motion.
 
 ### Host evidence for the initial change
 

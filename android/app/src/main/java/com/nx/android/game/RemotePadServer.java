@@ -1,6 +1,9 @@
 package com.nx.android.game;
 
 import java.io.*;
+import javax.net.ssl.*;
+import java.security.KeyStore;
+import java.security.GeneralSecurityException;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -22,18 +25,42 @@ public final class RemotePadServer implements Closeable {
     private final ServerSocket listener;
     private final byte[] page;
     private final Sink sink;
+    private final Motion motion;
+    private final String scheme;
+    public interface Motion {
+        void sample(boolean reset, int x, int y, int z, int gx, int gy, int gz);
+    }
+
+    public static SSLContext identity(InputStream file, char[] password) throws IOException, GeneralSecurityException {
+        KeyStore store = KeyStore.getInstance("PKCS12");
+        store.load(file, password);
+        java.util.Enumeration<String> names = store.aliases();
+        boolean key = false;
+        while (names.hasMoreElements()) if (store.isKeyEntry(names.nextElement())) key = true;
+        if (!key) throw new IOException("No server private key");
+        KeyManagerFactory km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        km.init(store, password);
+        SSLContext tls = SSLContext.getInstance("TLS");
+        tls.init(km.getKeyManagers(), null, null);
+        return tls;
+    }
     private final String authority, path;
     private Socket current;
     private boolean closed, claimed;
 
     /** Bind only the address selected by the user-facing LAN setup (never wildcard). */
     public static RemotePadServer open(InetAddress address, byte[] page, Sink sink) throws IOException {
+        return open(address, page, sink, null, null);
+    }
+
+    public static RemotePadServer open(InetAddress address, byte[] page, Sink sink,
+            Motion motion, SSLContext tls) throws IOException {
         if (!(address instanceof Inet4Address) || address.isAnyLocalAddress() || address.isMulticastAddress())
             throw new IOException("Select an IPv4 LAN address");
-        ServerSocket listener = new ServerSocket();
+        ServerSocket listener = tls == null ? new ServerSocket() : tls.getServerSocketFactory().createServerSocket();
         try {
             listener.bind(new InetSocketAddress(address, 0), 2);
-            RemotePadServer server = new RemotePadServer(listener, page, sink);
+            RemotePadServer server = new RemotePadServer(listener, page, sink, motion);
             Thread worker = new Thread(server::run, "nx2a LAN pad");
             worker.setDaemon(true);
             worker.start();
@@ -44,10 +71,12 @@ public final class RemotePadServer implements Closeable {
         }
     }
 
-    private RemotePadServer(ServerSocket listener, byte[] page, Sink sink) {
+    private RemotePadServer(ServerSocket listener, byte[] page, Sink sink, Motion motion) {
         this.listener = listener;
         this.page = page;
         this.sink = sink;
+        this.motion = motion;
+        scheme = listener instanceof SSLServerSocket ? "https://" : "http://";
         authority = listener.getInetAddress().getHostAddress() + ":" + listener.getLocalPort();
         byte[] random = new byte[16];
         new SecureRandom().nextBytes(random);
@@ -56,7 +85,7 @@ public final class RemotePadServer implements Closeable {
         path = token.toString();
     }
 
-    public String url() { return "http://" + authority + path; }
+    public String url() { return scheme + authority + path; }
 
     private synchronized boolean attach(Socket socket) {
         if (closed) return false;
@@ -69,6 +98,15 @@ public final class RemotePadServer implements Closeable {
         boolean accepted = sink.apply(true, buttons, lx, ly, rx, ry);
         if (accepted) claimed = true; else release();
         return accepted;
+    }
+
+    private synchronized boolean sample(byte[] payload) {
+        if (closed || !claimed || motion == null || !(listener instanceof SSLServerSocket)) return false;
+        int mode = payload[0] & 255;
+        if (mode > 1) return false;
+        motion.sample(mode == 0, stick(payload,1), stick(payload,3), stick(payload,5),
+                stick(payload,7), stick(payload,9), stick(payload,11));
+        return true;
     }
 
     private synchronized void release() {
@@ -92,11 +130,10 @@ public final class RemotePadServer implements Closeable {
                 if (!attach(socket)) return;
                 socket.setSoTimeout(WATCHDOG_MS);
                 socket.setTcpNoDelay(true);
-                serve(socket);
+                try { serve(socket); } finally { release(); }
             } catch (IOException | RuntimeException ignored) {
                 // A dropped/invalid connection is a normal release, never an input hold.
             } finally {
-                release();
                 synchronized (this) { current = null; }
             }
         }
@@ -106,11 +143,11 @@ public final class RemotePadServer implements Closeable {
         out.write(s.getBytes(StandardCharsets.US_ASCII));
     }
 
-    private static void response(OutputStream out, String status, String type, byte[] body) throws IOException {
+    private void response(OutputStream out, String status, String type, byte[] body) throws IOException {
         write(out, "HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Type: " + type
                 + "\r\nContent-Length: " + body.length + "\r\nCache-Control: no-store\r\n"
                 + "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n"
-                + "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src ws:; frame-ancestors 'none'\r\n\r\n");
+                + "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' " + (listener instanceof SSLServerSocket ? "wss://" : "ws://") + authority + "; frame-ancestors 'none'\r\n\r\n");
         out.write(body);
         out.flush();
     }
@@ -148,7 +185,7 @@ public final class RemotePadServer implements Closeable {
         }
         String key = headers.get("sec-websocket-key");
         String connection = headers.getOrDefault("connection", "").toLowerCase(Locale.ROOT);
-        if (!("http://" + authority).equals(headers.get("origin"))
+        if (!(scheme + authority).equals(headers.get("origin"))
                 || !"websocket".equalsIgnoreCase(headers.get("upgrade"))
                 || !connection.contains("upgrade") || !"13".equals(headers.get("sec-websocket-version"))
                 || key == null || !validKey(key)) {
@@ -184,7 +221,7 @@ public final class RemotePadServer implements Closeable {
             int opcode = first & 15, length = second & 127;
             // Only FIN, masked packets. No extensions, fragmentation or extended lengths.
             if ((first & 0xf0) != 0x80 || (second & 0x80) == 0 || length > 125) return;
-            if ((opcode == 2 && length != 10) || (opcode != 2 && opcode != 8 && opcode != 9 && opcode != 10)) return;
+            if ((opcode == 2 && length != 10 && length != 13) || (opcode != 2 && opcode != 8 && opcode != 9 && opcode != 10)) return;
             in.readFully(mask);
             in.readFully(payload, 0, length);
             for (int i = 0; i < length; i++) payload[i] ^= mask[i & 3];
@@ -192,6 +229,8 @@ public final class RemotePadServer implements Closeable {
             if (opcode == 8) { out.write(0x88); out.write(0); out.flush(); return; }
             if (opcode == 9) { out.write(0x8a); out.write(length); out.write(payload, 0, length); out.flush(); continue; }
             if (opcode == 10) continue;
+            // Only pad snapshots renew the watchdog, even during continuous motion.
+            if (length == 13) { if (!sample(payload)) return; continue; }
             // 10 bytes: little-endian button bitmask, four signed 16-bit stick axes (Y positive up).
             if (!publish(u16(payload, 0), stick(payload, 2), stick(payload, 4), stick(payload, 6), stick(payload, 8))) return;
             last = System.nanoTime();

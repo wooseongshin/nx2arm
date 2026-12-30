@@ -223,22 +223,30 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         (Build.MODEL.startsWith("SM-S921") && Build.VERSION.SDK_INT >= 31 &&
             (Build.SOC_MODEL.contains("2400", ignoreCase = true) || Build.SOC_MODEL.contains("S5E9945", ignoreCase = true)))
 
-    private var remoteServer: RemotePadServer? = null
+    private var remoteServers = emptyList<RemotePadServer>()
+    private var remoteLinks by mutableStateOf<List<String>>(emptyList())
+    private var remoteSlot by mutableStateOf(0)
+    private var identityUri by mutableStateOf<android.net.Uri?>(null)
+    private var password by mutableStateOf("")
+    private val pickIdentity = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) {
+        identityUri = it
+        remoteDialogOpen = true
+    }
     private var remoteGeneration = 0
     private var remoteDialogOpen by mutableStateOf(false)
     private var remoteBusy by mutableStateOf(false)
-    private var remoteUrl by mutableStateOf("")
+    private val remoteUrl get() = remoteLinks.getOrNull(remoteSlot).orEmpty()
     private var remoteError by mutableStateOf("")
     private var remoteAddresses by mutableStateOf<List<Inet4Address>>(emptyList())
 
     private fun openRemoteDialog() {
-        if (nativeCaps and Native.FRONT_CAPS_REMOTE_PAD == 0) {
-            toast("Rebuild this game's runtime with the S24 core to enable iPhone 2P")
+        if (nativeCaps and Native.FRONT_CAPS_LAN_DUAL == 0) {
+            toast("Rebuild this game's runtime with the S24 core to enable LAN 1P + 2P")
             return
         }
         remoteDialogOpen = true
         remoteError = ""
-        if (remoteServer != null) return
+        if (remoteServers.isNotEmpty()) return
         lifecycleScope.launch {
             remoteAddresses = withContext(Dispatchers.IO) {
                 runCatching {
@@ -252,28 +260,45 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private fun startRemotePad(address: Inet4Address) {
-        if (remoteBusy || remoteServer != null || !hostRunning) return
+        if (remoteBusy || remoteServers.isNotEmpty() || !hostRunning) return
         val generation = ++remoteGeneration
         remoteBusy = true
         remoteError = ""
+        val uri = identityUri
+        val secret = password.toCharArray()
+        password = ""
         lifecycleScope.launch {
-            var opened: RemotePadServer? = null
+            val opened = mutableListOf<RemotePadServer>()
             try {
                 withContext(Dispatchers.IO) {
-                    val page = assets.open("remote_pad.html").use { it.readBytes() }
-                    opened = RemotePadServer.open(address, page) { live, buttons, lx, ly, rx, ry ->
-                        Native.remotePad(live, buttons, lx, ly, rx, ry)
+                    val tls = uri?.let {
+                        requireNotNull(contentResolver.openInputStream(it)).use { stream ->
+                            RemotePadServer.identity(stream, secret)
+                        }
+                    }
+                    val template = assets.open("remote_pad.html").bufferedReader().use { it.readText() }
+                    for (slot in 0..1) {
+                        val page = template.replace("{{PLAYER}}", (slot + 1).toString()).toByteArray()
+                        opened.add(RemotePadServer.open(address, page,
+                            RemotePadServer.Sink { live, b, x, y, u, v ->
+                                Native.lanPad(slot, live, b, x, y, u, v)
+                            },
+                            RemotePadServer.Motion { reset, x, y, z, gx, gy, gz ->
+                                Native.lanMotion(slot, reset, x, y, z, gx, gy, gz)
+                            }, tls))
                     }
                 }
-                if (generation == remoteGeneration && externalActive) {
-                    remoteServer = opened
-                    remoteUrl = opened?.url().orEmpty()
-                    opened = null
+                if (generation == remoteGeneration && externalActive && hostRunning) {
+                    remoteServers = opened.toList()
+                    remoteLinks = opened.map { it.url() }
+                    remoteSlot = 0
+                    opened.clear()
                 }
             } catch (e: Exception) {
                 if (generation == remoteGeneration) remoteError = "Could not start LAN controller: " + (e.message ?: "network error")
             } finally {
-                opened?.close()
+                secret.fill('\u0000')
+                opened.forEach { it.close() }
                 if (generation == remoteGeneration) remoteBusy = false
             }
         }
@@ -282,9 +307,10 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private fun stopRemotePad() {
         ++remoteGeneration
         remoteBusy = false
-        remoteServer?.close()
-        remoteServer = null
-        remoteUrl = ""
+        remoteServers.forEach { it.close() }
+        remoteServers = emptyList()
+        remoteLinks = emptyList()
+        password = ""
         remoteDialogOpen = false
     }
 
@@ -292,11 +318,14 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private fun RemotePadDialog() {
         AlertDialog(
             onDismissRequest = { remoteDialogOpen = false },
-            title = { Text("iPhone · Player 2") },
+            title = { Text("LAN controllers") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (remoteUrl.isNotEmpty()) {
-                        Text("Scan with the iPhone camera. Use the same private Wi-Fi or hotspot.")
+                        Text(if (remoteSlot == 0) "1P · Galaxy S26 / Chrome" else "2P · iPhone 12 / Safari")
+                        Button(onClick = { remoteSlot = 1 - remoteSlot }) {
+                            Text(if (remoteSlot == 0) "Show 2P QR" else "Show 1P QR")
+                        }
                         val image = remember(remoteUrl) {
                             val matrix = QRCodeWriter().encode(remoteUrl, BarcodeFormat.QR_CODE, 360, 360)
                             val pixels = IntArray(360 * 360) { i -> if (matrix[i % 360, i / 360]) -16777216 else -1 }
@@ -304,9 +333,24 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                         }
                         Image(image, "Pairing QR code", Modifier.size(160.dp))
                         SelectionContainer { Text(remoteUrl, style = MaterialTheme.typography.bodySmall) }
-                        Button(onClick = { stopRemotePad() }) { Text("Stop controller") }
+                        Button(onClick = { stopRemotePad() }) { Text("Stop both controllers") }
                     } else {
-                        Text("Choose the S24's private Wi-Fi/hotspot address. A temporary link is created for this session.")
+                        Text("Choose the S24 address on your private Wi-Fi. Motion requires a trusted HTTPS certificate for that IP.")
+                        if (identityUri == null) {
+                            Text("HTTP · buttons and sticks only")
+                            Button(enabled = !remoteBusy, onClick = { pickIdentity.launch(arrayOf("*/*")) }) {
+                                Text("Use HTTPS · select server .p12")
+                            }
+                        } else {
+                            androidx.compose.material3.OutlinedTextField(
+                                value = password, onValueChange = { password = it }, singleLine = true,
+                                label = { Text("PKCS12 password") },
+                                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
+                            )
+                            Button(enabled = !remoteBusy, onClick = { identityUri = null; password = "" }) {
+                                Text("Use HTTP instead")
+                            }
+                        }
                         if (remoteAddresses.isEmpty()) Text("No private IPv4 address detected. Connect Wi-Fi or enable a hotspot.")
                         remoteAddresses.forEach { address ->
                             Button(enabled = !remoteBusy, onClick = { startRemotePad(address) }) { Text(address.hostAddress.orEmpty()) }
@@ -753,7 +797,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 Button(
                     onClick = { openRemoteDialog() },
                     modifier = Modifier.align(Alignment.TopCenter).padding(4.dp)
-                ) { Text(if (remoteUrl.isEmpty()) "iPhone 2P" else "iPhone 2P · LAN") }
+                ) { Text(if (remoteUrl.isEmpty()) "LAN 1P + 2P" else "LAN 1P + 2P · ON") }
                 if (remoteDialogOpen) RemotePadDialog()
             }
             // 助手的徽标：左边缘垂直居中的一条小把手，点它就滑出助手抽屉（抽屉仍从右缘滑出）。

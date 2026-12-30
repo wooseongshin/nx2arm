@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<title>LAN Player 2</title>
+<title>LAN Player {{PLAYER}}</title>
 <style>
 *{box-sizing:border-box;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#11161c;color:#eff4f7;font:600 15px system-ui}
@@ -21,15 +21,19 @@ button.held{background:#629faf;color:#10171d}
 .center{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;text-align:center}
 small{color:#90a2b2;font-weight:400}
 @media(orientation:portrait){main{grid-template-columns:1fr 1fr;grid-template-rows:1fr auto}.center{grid-area:2/1/3/3;flex-direction:row;flex-wrap:wrap}.side{max-height:75vh}.stick{width:min(33vw,130px)}.diamond{width:min(37vw,150px);height:min(37vw,150px)}}
+header{gap:6px;flex-wrap:wrap;height:auto;padding:2px}
+header button{font-size:12px;min-height:32px;padding:4px 8px}
+#motion.active{background:#99e8cb;color:#10241d}
+@media(max-height:350px){.stick{width:24vh}.diamond{height:25vh;grid-template-rows:repeat(3,1fr)}.side{gap:2px}}
 </style>
-<header><strong>PLAYER 2</strong><span id="status">Disconnected</span><button id="connect">Connect</button></header>
+<header><strong>P{{PLAYER}}</strong><span id="status">Disconnected</span><button id="connect">Connect</button><button id="motion">Motion</button><button id="zero" hidden>Reset</button></header>
 <main>
 <section class="side">
 <div class="pair"><button data-bit="6">L</button><button data-bit="8">ZL</button></div>
 <div class="stick" data-stick="0"><div class="knob"></div></div>
 <div class="diamond"><button class="top" data-bit="13">▲</button><button class="left" data-bit="12">◀</button><button class="right" data-bit="14">▶</button><button class="bottom" data-bit="15">▼</button></div>
 </section>
-<section class="center"><button data-bit="11">−</button><button data-bit="10">+</button><button data-bit="4">L3</button><button data-bit="5">R3</button><small>Keep Safari open</small></section>
+<section class="center"><button data-bit="11">−</button><button data-bit="10">+</button><button data-bit="4">L3</button><button data-bit="5">R3</button><small>Keep screen on</small></section>
 <section class="side">
 <div class="pair"><button data-bit="7">R</button><button data-bit="9">ZR</button></div>
 <div class="diamond"><button class="top" data-bit="2">X</button><button class="left" data-bit="3">Y</button><button class="right" data-bit="0">A</button><button class="bottom" data-bit="1">B</button></div>
@@ -54,13 +58,77 @@ function neutral(){
   document.querySelectorAll(".knob").forEach(e=>e.style.transform="");
   send();
 }
+const motion=document.querySelector("#motion"), zero=document.querySelector("#zero");
+const sensor=new ArrayBuffer(13), sample=new DataView(sensor);
+let listening=false, polarity=0, lastSample=0, lastAngle=null, pending=false;
+function resetMotion(){
+  polarity=0;lastAngle=null;lastSample=0;
+  if(ws && ws.readyState===1){sample.setUint8(0,0);ws.send(sensor);}
+  motion.textContent="Lay flat ↑";
+}
+function stopMotion(){
+  if(listening){
+    window.removeEventListener("devicemotion",onMotion);
+    resetMotion();
+  }
+  listening=false;zero.hidden=true;motion.classList.remove("active");
+  motion.textContent="Motion";
+}
+function onMotion(e){
+  if(!listening || !ws || ws.readyState!==1 || ws.bufferedAmount>512)return;
+  const a=e.accelerationIncludingGravity, r=e.rotationRate;
+  if(!a || !r || ![a.x,a.y,a.z,r.beta,r.gamma,r.alpha].every(Number.isFinite)){
+    motion.textContent="No 6-axis";return;
+  }
+  if(e.timeStamp-lastSample<8)return;
+  const angle=((window.screen?.orientation?.angle ?? window.orientation ?? 0)+360)%360;
+  if(lastAngle!==null && angle!==lastAngle)resetMotion();
+  if(!polarity){
+    // Calibrate face up. Safari and Chromium can disagree on gravity sign.
+    if(Math.abs(Math.abs(a.z)-9.81)>1.5 || Math.hypot(a.x,a.y)>2 || Math.hypot(r.beta,r.gamma,r.alpha)>10)return;
+    polarity=-Math.sign(a.z);
+    motion.textContent="Motion on";motion.classList.add("active");
+  }
+  lastAngle=angle;lastSample=e.timeStamp;
+  function vector(offset,x,y,z,k){
+    if(angle===90)[x,y]=[-y,x];
+    else if(angle===180)[x,y]=[-x,-y];
+    else if(angle===270)[x,y]=[y,-x];
+    for(const v of [x,y,z]){
+      sample.setInt16(offset,Math.max(-32767,Math.min(32767,Math.round(v*k*2048))),true);
+      offset+=2;
+    }
+  }
+  sample.setUint8(0,1);
+  vector(1,a.x,a.y,a.z,polarity/9.80665);
+  vector(7,r.beta,r.gamma,r.alpha,1/360);
+  ws.send(sensor);
+}
+zero.onclick=resetMotion;
+motion.onclick=async()=>{
+  if(listening){stopMotion();return;}
+  if(pending)return;
+  if(!ws || ws.readyState!==1){motion.textContent="Connect first";return;}
+  if(!window.isSecureContext || location.protocol!=="https:"){motion.textContent="Need HTTPS";return;}
+  const api=window.DeviceMotionEvent, socket=ws;
+  if(!api){motion.textContent="Unavailable";return;}
+  pending=true;
+  try{
+    if(typeof api.requestPermission==="function" && await api.requestPermission()!=="granted"){
+      motion.textContent="Denied";return;
+    }
+    if(ws!==socket || socket.readyState!==1)return;
+    listening=true;zero.hidden=false;resetMotion();
+    window.addEventListener("devicemotion",onMotion);
+  }catch{motion.textContent="Denied";}finally{pending=false;}
+};
 connect.onclick=()=>{
   if(ws && ws.readyState<=1){neutral();ws.close();return;}
   neutral();
-  const socket=new WebSocket("ws://"+location.host+location.pathname+"/ws");
+  const socket=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+location.pathname+"/ws");
   ws=socket;socket.binaryType="arraybuffer";status.textContent="Connecting…";
   socket.onopen=()=>{if(ws!==socket)return;status.textContent="Connected";connect.textContent="Disconnect";send();};
-  socket.onclose=()=>{if(ws!==socket)return;ws=null;neutral();status.textContent="Disconnected";connect.textContent="Connect";};
+  socket.onclose=()=>{if(ws!==socket)return;ws=null;stopMotion();neutral();status.textContent="Disconnected";connect.textContent="Connect";};
   socket.onerror=()=>socket.close();
 };
 for(const el of document.querySelectorAll("[data-bit]")){
@@ -83,10 +151,10 @@ for(const el of document.querySelectorAll("[data-stick]")){
   const end=e=>{if(pointer!==e.pointerId)return;pointer=null;axes[index]=axes[index+1]=0;knob.style.transform="";send();};
   el.onpointerup=end;el.onpointercancel=end;el.onlostpointercapture=end;
 }
-function leave(){neutral();if(ws)ws.close();}
+function leave(){stopMotion();neutral();if(ws)ws.close();}
 document.addEventListener("visibilitychange",()=>{if(document.hidden)leave();});
 window.addEventListener("pagehide",leave);
-window.addEventListener("blur",leave);
+window.addEventListener("blur",()=>{if(pending)neutral();else leave();});
 setInterval(send,100); // keepalive snapshot, input events themselves send immediately
 </script>
 </html>

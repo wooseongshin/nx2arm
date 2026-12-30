@@ -507,17 +507,23 @@ An Android shader profile can set `android_dynamic_slots` to `on` in `game.tsv` 
 
 
 
-## Optional LAN Player 2 and packed Android input
+## Dual LAN pads and packed Android input
 
-The Android app's external-display mode offers an explicitly started, local
-Safari controller. `RemotePadServer.java` is a bounded, single-connection
-WebSocket receiver on a selected private IPv4 interface; it serves the
-`remote_pad.html` asset from a random per-session URL. The receiver publishes a
-10-byte state (16-bit buttons plus four signed 16-bit axes, little endian)
-directly by primitive JNI to the Android front's fixed P2 slot. It releases
-the slot and neutralizes input on disconnect, inactivity or activity pause.
-The physical slot allocator cannot replace a claimed P2. The existing
-one-player game fallback in the shared HID implementation is unchanged.
+The external-display dialog creates two independent RemotePadServer instances.
+Each binds a random port on the chosen private IPv4 address. Each random URL
+maps to one slot, irrespective of connection order. The native slot lock
+excludes physical pads. Touch still contributes to the P1 keyboard/touch path.
+The older single-P2 JNI method is retained for earlier apps.
+
+Capability 32 enables both new JNI calls. Each socket accepts 10-byte button
+and stick snapshots (little-endian u16, 4 x i16). Only TLS sockets accept
+13-byte sensor reports (mode 0 resets, 1 samples, followed by six little-endian
+signed i16 values at 2048 counts per G or revolution/second). Only snapshots
+refresh the 750 ms input timeout. Host motion tracks keep independent histories,
+integrated angles and gravity-corrected orientations under the HID motion lock.
+A remote slot masks local motion until released. After 200 ms without a sensor
+sample the guest reads rest. Closing either URL releases only its own slot.
+The game still determines which Npad styles and player IDs are available.
 
 New runtime capability bits let the app reuse 16-entry touch buffers and send
 external controller axes as primitive JNI arguments. Older data packs retain

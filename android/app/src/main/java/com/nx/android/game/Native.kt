@@ -26,6 +26,9 @@ object Native {
     const val FRONT_CAPS_EXTERNAL = 4
     const val FRONT_CAPS_REMOTE_PAD = 8
     const val FRONT_CAPS_PACKED_INPUT = 16
+    const val FRONT_CAPS_LAN_DUAL = 32
+    @JvmStatic external fun lanPad(slot: Int, live: Boolean, buttons: Int, lx: Int, ly: Int, rx: Int, ry: Int): Boolean
+    @JvmStatic external fun lanMotion(slot: Int, reset: Boolean, x: Int, y: Int, z: Int, gx: Int, gy: Int, gz: Int)
 
     @JvmStatic external fun overlayPacked(width: Int, height: Int, out: FloatArray): Boolean
     @JvmStatic external fun touchPacked(source: Int, device: Int, action: Int, count: Int,

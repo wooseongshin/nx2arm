@@ -151,6 +151,18 @@ Java_com_nx_android_game_Native_axesPacked(JNIEnv *E, jclass c, jint source, jin
     return dm_front_axes(source, device, a) ? JNI_TRUE : JNI_FALSE;
 }
 JNIEXPORT jboolean JNICALL
+Java_com_nx_android_game_Native_lanPad(JNIEnv *E, jclass c, jint slot, jboolean live, jint b, jint x, jint y, jint u, jint v) {
+    (void)E; (void)c;
+    return dm_front_lan_pad(slot, live, b, x, y, u, v) ? JNI_TRUE : JNI_FALSE;
+}
+JNIEXPORT void JNICALL
+Java_com_nx_android_game_Native_lanMotion(JNIEnv *E, jclass c, jint slot, jboolean reset,
+        jint x, jint y, jint z, jint gx, jint gy, jint gz) {
+    (void)E; (void)c;
+    const float a[] = {x/2048.f, y/2048.f, z/2048.f}, g[] = {gx/2048.f, gy/2048.f, gz/2048.f};
+    dm_front_lan_motion(slot, reset, a, g);
+}
+JNIEXPORT jboolean JNICALL
 Java_com_nx_android_game_Native_remotePad(JNIEnv *E, jclass c, jboolean connected, jint buttons,
         jint lx, jint ly, jint rx, jint ry) {
     (void)E; (void)c;

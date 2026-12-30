@@ -371,19 +371,31 @@ static int shaking(uint64_t t) { return t >= atomic_load(&g_shake_t0) && t < ato
 enum { MO_RING = 16 };
 typedef struct { int64_t samp; float acc[3], gyro[3], angle[3], dir[9]; } motion_sample;
 static pthread_mutex_t g_mo_mu = PTHREAD_MUTEX_INITIALIZER;
-static motion_sample g_mo[MO_RING]; static int g_mo_n, g_mo_fuse; static int64_t g_mo_t; static float g_mo_last_acc[3]; static double g_mo_q[4] = {1, 0, 0, 0}, g_mo_ang[3];   // under g_mo_mu (g_mo_fuse: samples fused)
-static _Atomic int g_mo_on; static _Atomic uint64_t g_mo_moved;   // fed at least once; the guest time the device last turned faster than MO_REST_REV
+typedef struct {
+    motion_sample ring[MO_RING];
+    int n, fuse;
+    int64_t t;
+    float last_acc[3];
+    double q[4], ang[3];
+    uint64_t moved, received;
+} motion_track;
+// Keep local/diagnostic motion separate, even when a LAN player disconnects.
+static motion_track local_track = {.q = {1}}, lan_track[2];
+static int lan_active[2];
+static motion_track *track_for(int player) {
+    if ((unsigned)player < 2 && lan_active[player]) return &lan_track[player];
+    return player == 0 ? &local_track : NULL;
+}
 #define MO_REST_REV 0.01   // revolutions / s (3.6 degrees / s): slower is at rest (IsSixAxisSensorAtRest)
 static _Atomic int g_mo_inject;   // DM_CTL "motion" lines feed made-up motion: the front end's samples are left out until "motion release"
 static void mo_set(const float acc[3], const float gyro[3], int64_t t_ns);
 void dm_motion_set(const float acc[3], const float gyro[3], int64_t t_ns) { if (!atomic_load(&g_mo_inject)) mo_set(acc, gyro, t_ns); }
-static void mo_set(const float acc[3], const float gyro[3], int64_t t_ns) {
-    pthread_mutex_lock(&g_mo_mu);
-    double dt = g_mo_n && t_ns > g_mo_t ? (double)(t_ns - g_mo_t) / 1e9 : 0; if (dt > 0.05) dt = 0.05;   // a gap (the app in the background) is not one long turn
-    g_mo_t = t_ns; memcpy(g_mo_last_acc, acc, sizeof g_mo_last_acc);
-    for (int i = 0; i < 3; i++) g_mo_ang[i] += gyro[i] * dt;
+static void track_feed(motion_track *tr, const float acc[3], const float gyro[3], int64_t t_ns) {
+    double dt = tr->n && t_ns > tr->t ? (double)(t_ns - tr->t) / 1e9 : 0; if (dt > 0.05) dt = 0.05;   // a gap (the app in the background) is not one long turn
+    tr->t = t_ns; memcpy(tr->last_acc, acc, sizeof tr->last_acc);
+    for (int i = 0; i < 3; i++) tr->ang[i] += gyro[i] * dt;
     // q (controller to world) turns by the body-frame angular velocity w (radians): q' = q (x) (0, w) / 2, then normalized
-    double w[3] = {2 * M_PI * gyro[0], 2 * M_PI * gyro[1], 2 * M_PI * gyro[2]}, *q = g_mo_q, h = dt / 2;
+    double w[3] = {2 * M_PI * gyro[0], 2 * M_PI * gyro[1], 2 * M_PI * gyro[2]}, *q = tr->q, h = dt / 2;
     // Sensor fusion, as the Switch's own: the gyroscope alone drifted, and Breath of the Wild aims its Sheikah Slate viewfinder by the direction, so a tilt up
     // moved the view diagonally and a turn barely moved it once the direction had wandered from the device's real attitude (on an AYN Thor, after a while
     // of play; a made-up 90-degree roll with gravity unchanged did the same). Gravity pulls it back (Mahony's complementary filter): the measured down (the
@@ -394,29 +406,51 @@ static void mo_set(const float acc[3], const float gyro[3], int64_t t_ns) {
     if (am > 0.75 && am < 1.25) {
         double d[3] = {acc[0] / am, acc[1] / am, acc[2] / am}, a = q[0], b = q[1], c = q[2], e = q[3];
         double p[3] = {-2 * (b * e - a * c), -2 * (c * e + a * b), -(1 - 2 * (b * b + c * c))};   // q's down in the controller's frame
-        double k = g_mo_fuse < 100 ? 10.0 : 1.0; g_mo_fuse++;   // per second
+        double k = tr->fuse < 100 ? 10.0 : 1.0; tr->fuse++;   // per second
         w[0] += k * (d[1] * p[2] - d[2] * p[1]); w[1] += k * (d[2] * p[0] - d[0] * p[2]); w[2] += k * (d[0] * p[1] - d[1] * p[0]);
     }
     double n0 = q[0] - h * (q[1] * w[0] + q[2] * w[1] + q[3] * w[2]), n1 = q[1] + h * (q[0] * w[0] + q[2] * w[2] - q[3] * w[1]),
            n2 = q[2] + h * (q[0] * w[1] + q[3] * w[0] - q[1] * w[2]), n3 = q[3] + h * (q[0] * w[2] + q[1] * w[1] - q[2] * w[0]), m = sqrt(n0 * n0 + n1 * n1 + n2 * n2 + n3 * n3);
     q[0] = n0 / m; q[1] = n1 / m; q[2] = n2 / m; q[3] = n3 / m;
     int64_t samp = (int64_t)(guest_ns() / SIX_PERIOD_NS);
-    motion_sample *s = &g_mo[samp % MO_RING]; s->samp = samp;
-    for (int i = 0; i < 3; i++) { s->acc[i] = acc[i]; s->gyro[i] = gyro[i]; s->angle[i] = (float)g_mo_ang[i]; }
+    motion_sample *s = &tr->ring[samp % MO_RING]; s->samp = samp;
+    for (int i = 0; i < 3; i++) { s->acc[i] = acc[i]; s->gyro[i] = gyro[i]; s->angle[i] = (float)tr->ang[i]; }
     // direction: row j = the controller's axis j in the world (as the shake's yaw rows below), i.e. column j of q's rotation matrix
     double a = q[0], b = q[1], c = q[2], d = q[3];
     double R[9] = {1 - 2 * (c * c + d * d), 2 * (b * c - a * d), 2 * (b * d + a * c), 2 * (b * c + a * d), 1 - 2 * (b * b + d * d), 2 * (c * d - a * b),
                    2 * (b * d - a * c), 2 * (c * d + a * b), 1 - 2 * (b * b + c * c)};
     for (int j = 0; j < 3; j++) for (int k = 0; k < 3; k++) s->dir[3 * j + k] = (float)R[3 * k + j];
-    if (g_mo_n < MO_RING) g_mo_n++;
-    pthread_mutex_unlock(&g_mo_mu);
-    if (gyro[0] * gyro[0] + gyro[1] * gyro[1] + gyro[2] * gyro[2] > MO_REST_REV * MO_REST_REV) atomic_store(&g_mo_moved, guest_ns());
-    if (!atomic_exchange(&g_mo_on, 1)) LOG("hid: the device's motion moves player 1's six-axis sensor (gyroscope + accelerometer)");
+    if (tr->n < MO_RING) tr->n++;
+    tr->received = guest_ns();
+    if (gyro[0]*gyro[0] + gyro[1]*gyro[1] + gyro[2]*gyro[2] > MO_REST_REV * MO_REST_REV)
+        tr->moved = tr->received;
 }
-static int mo_moving(void) { return atomic_load(&g_mo_on) && guest_ns() - atomic_load(&g_mo_moved) < 100000000; }
-static int mo_fill(SixAxisState *s, int64_t samp) {   // the newest fed sample at or before samp (else the oldest kept), under g_mo_mu; 0 when nothing was fed
+static void mo_set(const float acc[3], const float gyro[3], int64_t t_ns) {
+    pthread_mutex_lock(&g_mo_mu);
+    track_feed(&local_track, acc, gyro, t_ns);
+    pthread_mutex_unlock(&g_mo_mu);
+}
+void dm_lan_motion(int player, int active, const float *acc, const float *gyro, int64_t ns) {
+    if ((unsigned)player >= 2) return;
+    pthread_mutex_lock(&g_mo_mu);
+    motion_track *tr = &lan_track[player];
+    if (!active || !acc || !lan_active[player]) *tr = (motion_track){.q = {1}};
+    lan_active[player] = active;
+    if (active && acc && gyro) track_feed(tr, acc, gyro, ns);
+    pthread_mutex_unlock(&g_mo_mu);
+}
+static int mo_moving(int player) {
+    pthread_mutex_lock(&g_mo_mu);
+    motion_track *tr = track_for(player);
+    int moving = tr && tr->moved && guest_ns() - tr->moved < 100000000;
+    if (tr == &local_track && shaking(guest_ns())) moving = 1;
+    pthread_mutex_unlock(&g_mo_mu);
+    return moving;
+}
+static int mo_fill(motion_track *tr, SixAxisState *s, int64_t samp) {
+    if (!tr || !tr->n || (tr != &local_track && guest_ns() - tr->received > 200000000)) return 0;
     const motion_sample *best = NULL, *old = NULL;
-    for (int i = 0; i < MO_RING; i++) { const motion_sample *m = &g_mo[i]; if (!m->samp) continue;
+    for (int i = 0; i < MO_RING; i++) { const motion_sample *m = &tr->ring[i]; if (!m->samp) continue;
         if (m->samp <= samp && (!best || m->samp > best->samp)) best = m;
         if (!old || m->samp < old->samp) old = m; }
     if (!best) best = old;
@@ -424,11 +458,13 @@ static int mo_fill(SixAxisState *s, int64_t samp) {   // the newest fed sample a
     memcpy(s->acc, best->acc, sizeof s->acc); memcpy(s->gyro, best->gyro, sizeof s->gyro); memcpy(s->angle, best->angle, sizeof s->angle); memcpy(s->dir, best->dir, sizeof s->dir);
     return 1;
 }
-static void six_sample(SixAxisState *s, int64_t samp, int shakes) {
+static void six_sample(SixAxisState *s, int64_t samp, int player) {
+    motion_track *tr = track_for(player);
+    int shakes = tr == &local_track;
     memset(s, 0, sizeof *s);
     uint64_t t = (uint64_t)samp * SIX_PERIOD_NS;
     s->delta_ns = SIX_PERIOD_NS; s->sampling = samp; s->attributes = 1;   // IsConnected
-    if (shakes && !shaking(t) && atomic_load(&g_mo_on) && mo_fill(s, samp)) return;   // (shakes: player 1's, the device's)
+    if ((!shakes || !shaking(t)) && mo_fill(tr, s, samp)) return;
     s->acc[2] = -1;
     double yaw = 0;
     if (shakes && shaking(t)) {
@@ -448,9 +484,9 @@ static int six_states(SixAxisState *out, int n, uint32_t h) {
     if (n <= 0) return 0;
     if (!six_connected(h)) { memset(out, 0, sizeof *out * (size_t)n); return 0; }
     int64_t samp = (int64_t)(guest_ns() / SIX_PERIOD_NS);
-    int shakes = player_of(h >> 8 & 0xff) == 0;
+    int player = player_of(h >> 8 & 0xff);
     pthread_mutex_lock(&g_mo_mu);
-    for (int i = 0; i < n; i++) six_sample(&out[i], samp - i, shakes);
+    for (int i = 0; i < n; i++) six_sample(&out[i], samp - i, player);
     pthread_mutex_unlock(&g_mo_mu);
     return n;
 }
@@ -469,11 +505,11 @@ HLE_FORCE("_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_1
 // camera by (Breath of the Wild's Sheikah Slate viewfinder) without moving the device
 static void mo_ctl(const char *args) {
     if (!strncmp(args, "release", 7)) { atomic_store(&g_mo_inject, 0); LOG("DM_CTL: motion released: the device's own motion again"); return; }
-    if (!strncmp(args, "reset", 5)) { pthread_mutex_lock(&g_mo_mu); g_mo_q[0] = 1; g_mo_q[1] = g_mo_q[2] = g_mo_q[3] = 0; g_mo_ang[0] = g_mo_ang[1] = g_mo_ang[2] = 0; g_mo_fuse = 0; pthread_mutex_unlock(&g_mo_mu); LOG("DM_CTL: motion reset"); return; }
+    if (!strncmp(args, "reset", 5)) { pthread_mutex_lock(&g_mo_mu); local_track.q[0] = 1; local_track.q[1] = local_track.q[2] = local_track.q[3] = 0; local_track.ang[0] = local_track.ang[1] = local_track.ang[2] = 0; local_track.fuse = 0; pthread_mutex_unlock(&g_mo_mu); LOG("DM_CTL: motion reset"); return; }
     float g[3] = {0}, a[3] = {0, 0, -1}, s = 1;
     int k = sscanf(args, "%f %f %f %f %f %f %f", &g[0], &g[1], &g[2], &a[0], &a[1], &a[2], &s);
     if (k < 3) { LOG("[RED] DM_CTL motion wants gx gy gz [ax ay az [seconds]] or reset"); return; }
-    if (k < 6) { pthread_mutex_lock(&g_mo_mu); if (g_mo_n) memcpy(a, g_mo_last_acc, sizeof a); else { a[0] = 0; a[1] = 0; a[2] = -1; } pthread_mutex_unlock(&g_mo_mu); }
+    if (k < 6) { pthread_mutex_lock(&g_mo_mu); if (local_track.n) memcpy(a, local_track.last_acc, sizeof a); else { a[0] = 0; a[1] = 0; a[2] = -1; } pthread_mutex_unlock(&g_mo_mu); }
     if (!(a[0] * a[0] + a[1] * a[1] + a[2] * a[2] > 0.01f)) { a[0] = 0; a[1] = 0; a[2] = -1; }   // no gravity (or not a number): lying flat (a turn of a zero vector made NaNs)
     LOG("DM_CTL: motion gyro %+.3f %+.3f %+.3f rev/s, acceleration %+.2f %+.2f %+.2f G, %.2f s", g[0], g[1], g[2], a[0], a[1], a[2], s);
     atomic_store(&g_mo_inject, 1);
@@ -654,7 +690,7 @@ HLE_FORCE("_ZN2nn3hid16GetGestureStatesEPNS0_12GestureStateEi", "gesture states,
 HLE_FORCE("_ZN2nn3hid17StopSixAxisSensorERKNS0_19SixAxisSensorHandleE", "six-axis sensor; always sampling on the host", void, h_hid_SixStop, const uint32_t *h) { (void)h; }
 HLE_FORCE("_ZN2nn3hid21GetSixAxisSensorStateEPNS0_18SixAxisSensorStateERKNS0_19SixAxisSensorHandleE", "six-axis sensor current state", void, h_hid_SixState, SixAxisState *s, const uint32_t *h) { six_states(s, 1, *h); }
 HLE_FORCE("_ZN2nn3hid21IsSixAxisSensorAtRestERKNS0_19SixAxisSensorHandleE", "six-axis sensor at rest: yes unless player 1's is shaking or the device turns", unsigned, h_hid_SixRest, const uint32_t *h) {
-    return player_of(*h >> 8 & 0xff) != 0 || (!shaking(guest_ns()) && !mo_moving()); }
+    return !mo_moving(player_of(*h >> 8 & 0xff)); }
 // The console's own six-axis sensor (SevenSixAxisSensor, the body's orientation in handheld mode; The Legend of Zelda: Breath of the Wild): takes a work buffer and is switched through the hid service. The host provides none: switching succeeds, 0 states
 HLE_FORCE("_ZN2nn3hid28InitializeSevenSixAxisSensorEPvm", "console six-axis sensor initialization; not provided by the host", Result, h_hid_SevenInit, void *buf, size_t n) { (void)buf; (void)n; return RES_OK; }
 HLE_FORCE("_ZN2nn3hid26FinalizeSevenSixAxisSensorEv", "console six-axis sensor", Result, h_hid_SevenFini, void) { return RES_OK; }
