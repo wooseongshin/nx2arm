@@ -13,6 +13,7 @@ TARGETS = {
     '010065D018172000': ('Moving Out 2', 'v327680'),
     '01006B601380E000': ('Kirby Return to Dream Land Deluxe', 'v0'),
     '010015100B514000': ('Super Mario Bros. Wonder', 'v327680'),
+    '0100000000010000': ('Super Mario Odyssey', 'v393216'),
 }
 
 
@@ -37,6 +38,8 @@ def verify_metadata(title_id, android, game):
     if title_id == '010065D018172000':
         alias = next(r[1] for r in gr if r[0] == 'mem_alias')
         assert int(alias, 0) >= 0x200000000, (title_id, '8 GiB virtual alias region')
+    if title_id == '0100000000010000':
+        assert ['core_preempt', 'on'] in gr, (title_id, 'save hang workaround (core_preempt)')
 
 
 class S24CoopProfiles(unittest.TestCase):
@@ -65,9 +68,9 @@ def verify_packages(folder):
                                 zf.read(f'{title_id}/game.tsv').decode())
                 for entry in ('shader_map.tsv', 'pso_manifest.tsv'):
                     assert zf.getinfo(f'{title_id}/{entry}').file_size > 0, (title_id, entry)
-            print(f'{archive.name}: all four target profiles and shader manifests present')
+            print(f'{archive.name}: all {len(TARGETS)} target profiles and shader manifests present')
             return
-    raise AssertionError('No matching package contains all four target profiles')
+    raise AssertionError(f'No matching package contains all {len(TARGETS)} target profiles')
 
 
 if __name__ == '__main__':
