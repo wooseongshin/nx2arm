@@ -1,4 +1,4 @@
-"""DM_GPU_TURBO=need and DM_PIN_REPLAY=need (nxnative/dm/android/perf_android.c turbo_need, replay_need, pin_set): the turbo and the prime cores only
+"""DM_GPU_TURBO=need and DM_PIN_REPLAY=need (nxnative/dm/android/perf_android.c turbo_need, replay_need, pin_set): the turbo and the adaptive fast cores only
 while a game needs them. The functions are cut from the source and run against stubbed clocks, frame states and core lists."""
 from pathlib import Path
 import shutil
@@ -75,8 +75,8 @@ int main(void) {
     t_now = 300 * S; calls(60); assert(npins == 0);
     /* a fast replay (Odin 3: 5 ms) stays on every core */
     g_replay_mean = 5000000; calls(600); assert(npins == 0);
-    /* over 9 ms: the prime cores */
-    g_replay_mean = 10000000; calls(60); assert(npins == 1 && pins[0] == 1);
+    /* over 9 ms: adaptive fast cores; mode 3 preserves dual-prime policy and allows the performance cluster on single-prime SoCs */
+    g_replay_mean = 10000000; calls(60); assert(npins == 1 && pins[0] == 3);
     /* under 6 ms, but within 20 s of the change: kept */
     g_replay_mean = 5000000; t_now = 310 * S; calls(60); assert(npins == 1);
     /* past the 20 s but not under 6 ms (just over it, and a little under the pin's 9): kept there */
@@ -84,7 +84,7 @@ int main(void) {
     /* under 6 ms after the 20 s: every core again */
     g_replay_mean = 5000000; t_now = 340 * S; calls(60); assert(npins == 2 && pins[1] == 0);
     /* back over 9 ms within 60 s of going off: pinned again, now kept 40 s and only back under 4.8 ms (the prime cores alone brought it under 6) */
-    g_replay_mean = 9500000; t_now = 360 * S; calls(60); assert(npins == 3 && pins[2] == 1);
+    g_replay_mean = 9500000; t_now = 360 * S; calls(60); assert(npins == 3 && pins[2] == 3);
     g_replay_mean = 5500000; t_now = 380 * S; calls(60); assert(npins == 3);   /* 5.5 ms: under the old 6, not under 4.8 */
     g_replay_mean = 4500000; t_now = 395 * S; calls(60); assert(npins == 3);   /* under 4.8, but within the 40 s */
     t_now = 401 * S; calls(60); assert(npins == 4 && pins[3] == 0);
@@ -95,7 +95,7 @@ int main(void) {
     g_replay_mean = 2900000; calls(60); assert(npins == np + 2);
     /* refused: logged once, tried again at the next look */
     np = npins; pin_result = -1; g_replay_mean = 12000000; int l0 = nlog; calls(120); assert(npins == np + 2 && nlog == l0 + 1);
-    pin_result = 0; calls(60); assert(npins == np + 3 && pins[np + 2] == 1);
+    pin_result = 0; calls(60); assert(npins == np + 3 && pins[np + 2] == 3);
     puts("ok"); return 0;
 }
 '''
@@ -119,11 +119,13 @@ int main(void) {
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include "replay_cpu_mask.h"
 ''' + pin_set + r'''
 int main(void) {
     char l[160]; long hi = -1;
     assert(pin_set(0, l, sizeof l, &hi) == 0 && strlen(l) > 0);   /* every core: allowed to any thread */
     int r = pin_set(1, l, sizeof l, &hi); assert(r == 0 || r == -2 || r == -1);
+    r = pin_set(3, l, sizeof l, &hi); assert(r == 0 || r == -2 || r == -1);
     assert(pin_set(0, l, sizeof l, &hi) == 0);
     char small[4]; assert(pin_set(0, small, sizeof small, &hi) == 0 && strlen(small) < sizeof small);   /* the list is cut, never overrun */
     puts("ok"); return 0;
@@ -133,7 +135,7 @@ int main(void) {
             c, exe = Path(tmp) / 'test.c', Path(tmp) / 'test'
             c.write_text(harness, encoding='utf-8')
             cc = shutil.which('cc') or shutil.which('clang')
-            r = subprocess.run([cc, '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], capture_output=True, text=True)
+            r = subprocess.run([cc, '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-I'+str(Path(__file__).resolve().parents[1] / 'nxnative/dm/android'), str(c), '-o', str(exe)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

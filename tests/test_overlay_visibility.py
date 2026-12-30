@@ -73,7 +73,7 @@ int dm_menu_lossless_import_available(void) { return 1; }
 int dm_menu_external_size_available(void) { return 0; }
 int dm_overlay_layout(void) { return layout; }
 float dm_overlay_scale(void) { return 1; }
-int dm_external_active(void) { return 0; }
+static int external_on; int dm_external_active(void) { return external_on; }
 int dm_overlay_dpi(void) { return 0; }
 int dm_menu_setting_get(const char *key, int def) {   // the shared menu's settings store (dm/menu): the switches these tests drive
     if (!strcmp(key, "overlay")) return atomic_load(&g_set_overlay);
@@ -530,6 +530,33 @@ static void menu_autohide(void) {
 
 int main(int argc, char **argv) {
     assert(argc == 2); int test = atoi(argv[1]);
+
+    if (test == 16) {
+        for (layout = 0; layout < 2; ++layout) {
+            width = layout ? 2400 : 1920; height = 1080;
+            atomic_store(&g_set_overlay,1); atomic_store(&g_overlay,1);
+            external_on = 1;
+            float a[4] = {0};
+            for (int i = 0; i < OV_N; ++i) if (OV_CTLS[i].btn == DM_BTN_A) ov_box(&OV_CTLS[i],width,height,a);
+            dm_front_pointer pointer = { .id = 2, .x = a[0], .y = a[1] };
+            assert(dm_front_pointers(AINPUT_SOURCE_TOUCHSCREEN,0,AMOTION_EVENT_ACTION_DOWN,2,&pointer,1));
+            assert(touch_buttons == DM_BTN_A && atomic_load(&g_ext_touch_enabled));
+            assert(dm_front_remote_pad(1,DM_BTN_B,32767,0,0,-32767));
+            assert(players_mask == 3 && touch_buttons == DM_BTN_A && pad_buttons[1] == DM_BTN_B);
+            assert(pad_sticks[1][0] == 32767 && pad_sticks[1][3] == -32767);
+            assert(dm_front_remote_pad(0,0,0,0,0,0));
+            assert(players_mask==1 && pad_buttons[1]==0 && touch_buttons==DM_BTN_A);
+            assert(dm_front_remote_pad(1,DM_BTN_X,-32767,0,0,32767));
+            assert(players_mask==3 && pad_buttons[1]==DM_BTN_X && touch_buttons==DM_BTN_A);
+            assert(dm_front_pointers(AINPUT_SOURCE_TOUCHSCREEN,0,AMOTION_EVENT_ACTION_UP,2,&pointer,1));
+            assert(!touch_buttons && pad_buttons[1]==DM_BTN_X);
+            assert(dm_front_remote_pad(0,0,0,0,0,0));
+            assert(players_mask==1 && !pad_buttons[1]);
+            external_on=0;
+        }
+        return 0;
+    }
+
     if (test == 12) {   // Exit game: the first press arms ("Exit game?"), the second ends the game; any other row's press takes it back to plain
         menu_do(OVM_EXIT);
         assert(exits == 0 && atomic_load(&g_menu_exit_armed) == 1);
@@ -625,6 +652,9 @@ int main(int argc, char **argv) {
     def run_case(self, case):
         result = subprocess.run([str(self.exe), str(case)], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_s24_hdmi_touch_and_remote_concurrent_input(self):
+        self.run_case(16)
 
     def test_stick_edges_reach_full_output_with_fixed_sensitivity(self):
         self.run_case(11)
